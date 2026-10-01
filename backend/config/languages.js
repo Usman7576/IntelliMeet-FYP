@@ -13,6 +13,12 @@
  *   locale 'zh-CN', and Azure Translator wants the script-qualified 'zh-Hans'.
  *   Scattering those conversions would guarantee they drift apart.
  *
+ * URDU USES ur-IN FOR RECOGNITION, NOT ur-PK. Measured against Azure eastasia:
+ * ur-PK is rejected for both speech recognition and speech translation
+ * ("Invalid 'language' query parameter"), while ur-IN recognises Pakistani
+ * Urdu correctly. The TTS voice stays ur-PK-UzmaNeural — voices are a
+ * separate catalogue, and that one exists.
+ *
  * The frontend mirrors this table in frontend/src/lib/languages.ts. The two
  * MUST stay in step; `code` is the contract between them.
  * ============================================================
@@ -33,7 +39,7 @@
 /** @type {LanguageConfig[]} */
 const LANGUAGES = [
   { code: 'en', label: 'English',  speech: 'en-US', translator: 'en',      voice: 'en-US-JennyNeural',   rtl: false },
-  { code: 'ur', label: 'Urdu',     speech: 'ur-PK', translator: 'ur',      voice: 'ur-PK-UzmaNeural',    rtl: true  },
+  { code: 'ur', label: 'Urdu',     speech: 'ur-IN', translator: 'ur',      voice: 'ur-PK-UzmaNeural',    rtl: true  },
   { code: 'ar', label: 'Arabic',   speech: 'ar-SA', translator: 'ar',      voice: 'ar-SA-ZariyahNeural', rtl: true  },
   { code: 'fr', label: 'French',   speech: 'fr-FR', translator: 'fr',      voice: 'fr-FR-DeniseNeural',  rtl: false },
   { code: 'es', label: 'Spanish',  speech: 'es-ES', translator: 'es',      voice: 'es-ES-ElviraNeural',  rtl: false },

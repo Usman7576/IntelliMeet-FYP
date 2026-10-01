@@ -625,6 +625,7 @@ function MeetingStage({
                 lines={ai.lines}
                 error={ai.error}
                 isSpeaking={ai.isSpeaking}
+                mutedSpeakers={ai.mutedSpeakers}
                 available={ai.available}
                 unavailableReason={ai.unavailableReason}
                 ready={ai.ready}

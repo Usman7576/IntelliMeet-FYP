@@ -91,6 +91,32 @@ export async function createSpeechConfig(sdk: SpeechSDK) {
   return sdk.SpeechConfig.fromAuthorizationToken(token, region)
 }
 
+/**
+ * Config for speech TRANSLATION — recognition and translation in one
+ * streaming session.
+ *
+ * Verified against Azure eastasia with this project's credentials: a SPEECH
+ * resource token alone is sufficient. TranslationRecognizer connects to
+ * `{region}.s2s.speech.microsoft.com` with the same bearer token as plain
+ * recognition, so **no Azure Translator resource is required** for this path.
+ *
+ * @param targetLanguages Azure translation codes (see `translation` in
+ *        lib/languages.ts — note Chinese is 'zh-Hans', not 'zh').
+ */
+export async function createTranslationConfig(
+  sdk: SpeechSDK,
+  sourceLocale: string,
+  targetLanguages: string[]
+) {
+  const { token, region } = await getSpeechToken()
+  const config = sdk.SpeechTranslationConfig.fromAuthorizationToken(token, region)
+
+  config.speechRecognitionLanguage = sourceLocale
+  for (const target of targetLanguages) config.addTargetLanguage(target)
+
+  return config
+}
+
 /** Drop the cached token — used when Azure rejects it mid-session. */
 export function invalidateSpeechToken(): void {
   cached = null

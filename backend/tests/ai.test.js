@@ -309,11 +309,16 @@ test("the language table is internally consistent", () => {
     );
     assert.ok(!seen.has(l.code), `duplicate language code ${l.code}`);
     seen.add(l.code);
-    // The neural voice must belong to the locale it is paired with, or TTS
-    // will speak the right words in the wrong accent (or fail outright).
-    assert.ok(
-      l.voice.startsWith(l.speech),
-      `voice ${l.voice} does not match locale ${l.speech}`,
+    // The voice must speak the same LANGUAGE as the recognition locale, or TTS
+    // reads the words in the wrong language. It need not be the same REGION:
+    // Urdu recognises as ur-IN (Azure rejects ur-PK for recognition — measured)
+    // while the Urdu voice is ur-PK-UzmaNeural.
+    const voiceLanguage = l.voice.split("-")[0];
+    const speechLanguage = l.speech.split("-")[0];
+    assert.equal(
+      voiceLanguage,
+      speechLanguage,
+      `voice ${l.voice} is not the same language as locale ${l.speech}`,
     );
   }
 });

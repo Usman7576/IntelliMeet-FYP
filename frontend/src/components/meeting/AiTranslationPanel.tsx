@@ -16,10 +16,12 @@ interface Props {
   voiceEnabled: boolean
   sourceLang: string
   targetLang: string
-  interim: string
+  interim: { text: string; translation: string | null }
   lines: TranscriptLine[]
   error: string | null
   isSpeaking: boolean
+  /** Speakers whose original voice this listener is no longer receiving. */
+  mutedSpeakers: string[]
   available: boolean
   unavailableReason: string | null
   ready: boolean
@@ -37,7 +39,7 @@ const selectClass =
 
 export function AiTranslationPanel({
   enabled, voiceEnabled, sourceLang, targetLang, interim, lines, error,
-  isSpeaking, available, unavailableReason, ready,
+  isSpeaking, mutedSpeakers, available, unavailableReason, ready,
   onToggle, onVoiceToggle, onSourceChange, onTargetChange, onClearError,
 }: Props) {
   const endRef = useRef<HTMLDivElement | null>(null)
@@ -45,7 +47,7 @@ export function AiTranslationPanel({
   // Keep the newest line in view, matching the chat panel's behaviour.
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
-  }, [lines.length, interim])
+  }, [lines.length, interim.text])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -138,6 +140,16 @@ export function AiTranslationPanel({
           </span>
         </button>
 
+        {/* Makes the routing visible: the listener should know WHY a voice
+            sounds synthetic, and that others still hear the original. */}
+        {enabled && mutedSpeakers.length > 0 ? (
+          <p className="text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
+            Hearing the translated voice for {mutedSpeakers.length}
+            {mutedSpeakers.length === 1 ? ' speaker' : ' speakers'}. Others still hear the
+            original.
+          </p>
+        ) : null}
+
         {error ? (
           <button
             onClick={onClearError}
@@ -155,7 +167,7 @@ export function AiTranslationPanel({
           <p className="mt-8 text-center text-[13px] text-[var(--color-text-secondary)]">
             Turn on AI translation to see live transcripts and hear translated speech.
           </p>
-        ) : lines.length === 0 && !interim ? (
+        ) : lines.length === 0 && !interim.text ? (
           <p className="mt-8 text-center text-[13px] text-[var(--color-text-secondary)]">
             Listening… start speaking and your words will appear here.
           </p>
@@ -165,7 +177,7 @@ export function AiTranslationPanel({
             return (
               <div
                 key={line.id}
-                className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-light)] p-2.5"
+                className={`rounded-lg border bg-[var(--color-surface-light)] p-2.5 ${line.status === "draft" ? "border-dashed border-[var(--color-border-default)] opacity-80" : "border-[var(--color-border-default)]"}`}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="truncate text-[12px] font-semibold text-[var(--color-text-primary)]">
@@ -199,11 +211,21 @@ export function AiTranslationPanel({
           })
         )}
 
-        {interim ? (
+        {/* My own speech as it forms. Dashed border marks it as not yet
+            final — it is replaced the moment the final result lands. */}
+        {interim.text ? (
           <div className="rounded-lg border border-dashed border-[var(--color-border-default)] p-2.5">
             <p className="text-[13px] italic leading-relaxed text-[var(--color-text-secondary)]">
-              {interim}…
+              {interim.text}…
             </p>
+            {interim.translation ? (
+              <p
+                dir={getLanguage(targetLang).rtl ? "rtl" : "ltr"}
+                className="mt-1.5 text-[14px] italic leading-relaxed text-[var(--color-text-primary)]/70"
+              >
+                {interim.translation}…
+              </p>
+            ) : null}
           </div>
         ) : null}
 
