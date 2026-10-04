@@ -79,6 +79,16 @@ module.exports = {
   LIVEKIT_API_SECRET: process.env.LIVEKIT_API_SECRET || null,
 
   /**
+   * Optional S3 destination for LiveKit Egress recordings. Credentials are
+   * used only by the backend to ask LiveKit to write into S3.
+   */
+  MEETING_RECORDINGS_S3_BUCKET: process.env.MEETING_RECORDINGS_S3_BUCKET || null,
+  MEETING_RECORDINGS_S3_REGION: process.env.MEETING_RECORDINGS_S3_REGION || null,
+  MEETING_RECORDINGS_S3_ACCESS_KEY: process.env.MEETING_RECORDINGS_S3_ACCESS_KEY || null,
+  MEETING_RECORDINGS_S3_SECRET: process.env.MEETING_RECORDINGS_S3_SECRET || null,
+  MEETING_RECORDINGS_S3_SESSION_TOKEN: process.env.MEETING_RECORDINGS_S3_SESSION_TOKEN || null,
+
+  /**
    * Azure AI Speech — powers both speech-to-text and neural text-to-speech.
    * One Speech resource serves both, so there is a single key/region pair
    * rather than separate STT and TTS credentials.

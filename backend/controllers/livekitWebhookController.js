@@ -108,6 +108,18 @@ const handleWebhook = async (req, res) => {
         break;
       }
 
+      case 'egress_ended':
+        await meetingService.completeMeetingRecording(meeting, 'COMPLETED');
+        break;
+
+      case 'egress_failed':
+        await meetingService.completeMeetingRecording(
+          meeting,
+          'FAILED',
+          event.egressInfo?.error || 'LiveKit could not write the recording to S3.'
+        );
+        break;
+
       default:
         break;
     }

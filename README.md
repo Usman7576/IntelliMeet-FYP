@@ -50,7 +50,7 @@
 * **Real-time Comms:** Socket.io v4
 * **Security:** Helmet, Express Rate Limit, Custom NoSQL Injection Sanitizer, CORS
 * **Authentication:** JWT (`jsonwebtoken`), Bcrypt (`bcryptjs`), Google Auth Library
-* **Media:** `livekit-server-sdk` (token minting, room administration, webhook verification)
+* **Media:** `livekit-server-sdk` (token minting, room administration, webhook verification, S3 recording egress)
 * **Utilities:** Nodemailer (for OTPs and password-reset links)
 * **Testing:** Node's built-in test runner (`node --test`), no extra dependencies
 
@@ -75,7 +75,8 @@ flowchart TD
 
     subgraph ext["External"]
         SFU["LiveKit SFU<br/>carries all media"]
-        DB[("MongoDB<br/>Meeting + User")]
+        DB[("MongoDB<br/>Meeting + User + recording status")]
+        S3[("Amazon S3<br/>private MP4 recordings")]
     end
 
     UI -->|"POST /api/meetings/:id/token"| API
@@ -86,12 +87,15 @@ flowchart TD
     LKS -->|"mute / remove / end room"| SFU
     SFU -->|"participant_joined, room_finished"| HOOK
     HOOK --> DB
+    LKS -->|"start/stop room composite egress"| SFU
+    SFU -->|"MP4 upload"| S3
 ```
 
 1. **Control flow:** the browser calls `POST /api/meetings/:id/token`. `assertJoinable` rejects the request if the user is banned (403), the meeting has ended (410), or it is locked and the caller is not the host (423), so an unknown or invalid meeting ID can never bring a room into existence. Only then is a token minted, scoped to one room, valid for 180 seconds, with `roomAdmin: false`.
 2. **Media flow:** the browser connects straight to the LiveKit SFU with that token. Camera, microphone, screen share and chat data messages all travel on this hop — never through the Node API.
 3. **Host actions are server-enforced:** because participant tokens carry no admin rights, mute/remove/end are performed by the backend through `RoomServiceClient`, after `requireHost` re-checks the caller against `Meeting.hostId`.
 4. **Reconciliation:** LiveKit posts `participant_joined` / `room_finished` webhooks back to the backend, which verifies the signature and updates the meeting record. This is what keeps MongoDB honest if a client disappears without leaving cleanly.
+5. **Recording:** when the first participant joins, LiveKit Egress records the room composite and uploads it directly to a private Amazon S3 bucket. MongoDB stores the S3 object key, egress id, and recording lifecycle status; AWS credentials never reach the browser.
 
 ### Legacy peer-to-peer fallback
 
@@ -315,10 +319,28 @@ GOOGLE_CLIENT_ID=your_google_oauth_client_id
 LIVEKIT_URL=wss://your-project.livekit.cloud
 LIVEKIT_API_KEY=APIxxxxxxxxxxxx
 LIVEKIT_API_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx   # backend only — NEVER expose to the frontend
+
+# ---------- Amazon S3 meeting recordings ----------
+# Optional. When all five values are set, recordings start on first join.
+MEETING_RECORDINGS_S3_BUCKET=intellimeet-recordings
+MEETING_RECORDINGS_S3_REGION=us-east-1
+MEETING_RECORDINGS_S3_ACCESS_KEY=AKIAxxxxxxxxxxxx
+MEETING_RECORDINGS_S3_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
+MEETING_RECORDINGS_S3_SESSION_TOKEN=
 ```
 A ready-to-copy template lives at `backend/.env.example`. `MONGODB_URI`, `JWT_SECRET` and `GOOGLE_CLIENT_ID` are required; the server refuses to start without them.
 
 **Enabling LiveKit.** Create a project at [LiveKit Cloud](https://cloud.livekit.io) (free tier is enough for an FYP) or run `livekit-server --dev` locally, then set the three variables above and restart the backend. `GET /api/health` reports `"media": "livekit"` once it is active, and the meeting room switches over automatically — there is no frontend configuration, because the client receives the server URL inside its token response. To receive lifecycle events, point a LiveKit webhook at `https://<your-backend>/api/livekit/webhook`.
+
+**Enabling S3 recordings.** Create a private S3 bucket and an IAM identity limited to
+`s3:PutObject` and `s3:AbortMultipartUpload` on
+`arn:aws:s3:::<bucket>/meetings/*`. Add the five S3 variables above to the backend
+environment. LiveKit Egress must be enabled for the LiveKit project. The backend
+starts one room-composite MP4 per meeting under
+`meetings/<meeting-id>/`; MongoDB stores the recording status and object key.
+Configure the LiveKit webhook because the backend uses its egress lifecycle events
+to mark recordings completed or failed. Do not make the bucket public; add a
+separate authenticated download endpoint when playback is needed.
 
 **Frontend (`frontend/.env`)** (template: `frontend/.env.example`)
 ```env

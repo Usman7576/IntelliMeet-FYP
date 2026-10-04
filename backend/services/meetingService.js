@@ -11,6 +11,7 @@
 const Meeting = require('../models/Meeting');
 const ApiError = require('../utils/ApiError');
 const { generateMeetingId } = require('../utils/meetingId');
+const livekitService = require('./livekitService');
 
 const MAX_ID_ATTEMPTS = 5;
 
@@ -64,6 +65,7 @@ const markActive = async (meeting) => {
   meeting.status = 'ACTIVE';
   meeting.startedAt = meeting.startedAt || new Date();
   await meeting.save();
+  await startMeetingRecording(meeting);
   return meeting;
 };
 
@@ -74,7 +76,71 @@ const endMeeting = async (meeting, reason = 'HOST_ENDED') => {
   meeting.endedAt = new Date();
   meeting.endedReason = reason;
   await meeting.save();
+  await stopMeetingRecording(meeting);
   return meeting;
+};
+
+const startMeetingRecording = async (meeting) => {
+  if (!livekitService.isRecordingConfigured()) return;
+  const claimed = await Meeting.findOneAndUpdate(
+    {
+      _id: meeting._id,
+      $or: [
+        { 'recording.status': { $in: ['NOT_CONFIGURED', 'FAILED'] } },
+        { recording: { $exists: false } },
+      ],
+    },
+    { $set: { 'recording.status': 'STARTING', 'recording.error': null } },
+    { new: true }
+  );
+  if (!claimed) return;
+
+  try {
+    const result = await livekitService.startRecording(meeting.roomName, meeting.meetingId);
+    if (!result) throw new Error('LiveKit did not return a recording job.');
+    await Meeting.updateOne(
+      { _id: meeting._id },
+      {
+        $set: {
+          'recording.status': 'RECORDING',
+          'recording.egressId': result.egress.egressId,
+          'recording.objectKey': result.objectKey,
+          'recording.s3Uri': `s3://${livekitService.recordingBucket()}/${result.objectKey}`,
+          'recording.startedAt': new Date(),
+        },
+      }
+    );
+  } catch (err) {
+    await Meeting.updateOne(
+      { _id: meeting._id },
+      { $set: { 'recording.status': 'FAILED', 'recording.error': err.message } }
+    );
+    console.error(`[Meeting] recording start failed for ${meeting.meetingId}:`, err.message);
+  }
+};
+
+const completeMeetingRecording = async (meeting, status = 'COMPLETED', error = null) => {
+  if (!meeting.recording?.egressId) return;
+  await Meeting.updateOne(
+    { _id: meeting._id, 'recording.egressId': meeting.recording.egressId },
+    {
+      $set: {
+        'recording.status': status,
+        'recording.completedAt': new Date(),
+        'recording.error': error,
+      },
+    }
+  );
+};
+
+const stopMeetingRecording = async (meeting) => {
+  if (!meeting.recording?.egressId || !['RECORDING', 'STARTING'].includes(meeting.recording.status)) return;
+  await Meeting.updateOne({ _id: meeting._id }, { $set: { 'recording.status': 'STOPPING' } });
+  try {
+    await livekitService.stopRecording(meeting.recording.egressId);
+  } catch (err) {
+    console.error(`[Meeting] recording stop failed for ${meeting.meetingId}:`, err.message);
+  }
 };
 
 /**
@@ -109,6 +175,7 @@ const recordJoin = async (meeting, user) => {
   );
 
   const fresh = await Meeting.findById(meeting._id).populate('hostId', 'fullName');
+  if (fresh) await startMeetingRecording(fresh);
   return fresh || meeting;
 };
 
@@ -169,4 +236,5 @@ module.exports = {
   banUser,
   listForUser,
   toPublic,
+  completeMeetingRecording,
 };

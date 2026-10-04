@@ -22,6 +22,7 @@ const {
   RoomServiceClient,
   WebhookReceiver,
   TrackSource,
+  EgressClient,
 } = require('livekit-server-sdk');
 
 const config = require('../config/environment');
@@ -64,6 +65,7 @@ const isConfigured = () =>
 
 /** Lazily built so requiring this module never throws when unconfigured. */
 let _roomService = null;
+let _egressClient = null;
 const roomService = () => {
   if (!isConfigured()) {
     throw ApiError.of(
@@ -78,6 +80,58 @@ const roomService = () => {
     _roomService = new RoomServiceClient(httpUrl, config.LIVEKIT_API_KEY, config.LIVEKIT_API_SECRET);
   }
   return _roomService;
+};
+
+const isRecordingConfigured = () =>
+  isConfigured() &&
+  Boolean(
+    config.MEETING_RECORDINGS_S3_BUCKET &&
+      config.MEETING_RECORDINGS_S3_REGION &&
+      config.MEETING_RECORDINGS_S3_ACCESS_KEY &&
+      config.MEETING_RECORDINGS_S3_SECRET
+  );
+
+const recordingBucket = () => config.MEETING_RECORDINGS_S3_BUCKET;
+
+const egressClient = () => {
+  if (!isRecordingConfigured()) return null;
+  if (!_egressClient) {
+    const httpUrl = config.LIVEKIT_URL.replace(/^ws/, 'http');
+    _egressClient = new EgressClient(httpUrl, config.LIVEKIT_API_KEY, config.LIVEKIT_API_SECRET);
+  }
+  return _egressClient;
+};
+
+/** Start a private room composite recording directly into Amazon S3. */
+const startRecording = (roomName, meetingId) => {
+  const client = egressClient();
+  if (!client) return null;
+
+  const objectKey = `meetings/${meetingId}/${new Date().toISOString().replace(/[:.]/g, '-')}.mp4`;
+  const s3 = {
+    accessKey: config.MEETING_RECORDINGS_S3_ACCESS_KEY,
+    secret: config.MEETING_RECORDINGS_S3_SECRET,
+    sessionToken: config.MEETING_RECORDINGS_S3_SESSION_TOKEN || undefined,
+    region: config.MEETING_RECORDINGS_S3_REGION,
+    bucket: config.MEETING_RECORDINGS_S3_BUCKET,
+  };
+
+  return wrap('startRecording', () =>
+    client.startRoomCompositeEgress(roomName, {
+      file: {
+        filepath: objectKey,
+        output: {
+          case: 's3',
+          value: s3,
+        },
+      },
+    })
+  ).then((egress) => ({ egress, objectKey }));
+};
+
+const stopRecording = (egressId) => {
+  if (!egressId || !egressClient()) return null;
+  return wrap('stopRecording', () => egressClient().stopEgress(egressId));
 };
 
 /** Wrap SDK failures in a consistent operational error. */
@@ -246,4 +300,8 @@ module.exports = {
   TOKEN_TTL_SECONDS,
   EMPTY_TIMEOUT_SECONDS,
   DEPARTURE_TIMEOUT_SECONDS,
+  isRecordingConfigured,
+  recordingBucket,
+  startRecording,
+  stopRecording,
 };

@@ -82,6 +82,20 @@ const meetingSchema = new mongoose.Schema(
 
     /** Join history for the dashboard. Never used for presence. */
     participants: [participantHistorySchema],
+
+    recording: {
+      status: {
+        type: String,
+        enum: ['NOT_CONFIGURED', 'STARTING', 'RECORDING', 'STOPPING', 'COMPLETED', 'FAILED'],
+        default: 'NOT_CONFIGURED',
+      },
+      egressId: { type: String, default: null },
+      objectKey: { type: String, default: null },
+      s3Uri: { type: String, default: null },
+      startedAt: { type: Date, default: null },
+      completedAt: { type: Date, default: null },
+      error: { type: String, default: null },
+    },
   },
   { timestamps: true }
 );
