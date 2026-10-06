@@ -661,6 +661,18 @@ export function useAiTranslation({ room, initialSourceLang, initialTargetLang }:
     return null
   }, [config, configError])
 
+  const changeSourceLanguage = useCallback((language: string) => {
+    tts.stop()
+    setInterim({ text: '', translation: null })
+    setSourceLang(language)
+  }, [tts])
+
+  const changeTargetLanguage = useCallback((language: string) => {
+    tts.stop()
+    setInterim({ text: '', translation: null })
+    setTargetLang(language)
+  }, [tts])
+
   return {
     // state
     enabled,
@@ -682,8 +694,8 @@ export function useAiTranslation({ room, initialSourceLang, initialTargetLang }:
     toggle,
     setEnabled,
     setVoiceEnabled,
-    setSourceLang,
-    setTargetLang,
+    setSourceLang: changeSourceLanguage,
+    setTargetLang: changeTargetLanguage,
     clearError: () => {
       setError(null)
       tts.clearError()

@@ -92,6 +92,33 @@ test('creating a meeting returns 201 with a well-formed id, CREATED status, isHo
   );
 });
 
+test('creating a meeting stores and returns its supported language defaults', async () => {
+  const { token } = await h.makeUser();
+
+  const res = await create(token, {
+    title: 'Multilingual planning',
+    sourceLanguage: 'ur',
+    targetLanguage: 'fr',
+  });
+
+  assert.equal(res.status, 201);
+  assert.equal(res.body.data.meeting.sourceLanguage, 'ur');
+  assert.equal(res.body.data.meeting.targetLanguage, 'fr');
+});
+
+test('creating a meeting rejects unsupported language defaults', async () => {
+  const { token } = await h.makeUser();
+
+  const res = await create(token, {
+    title: 'Unsupported language',
+    sourceLanguage: 'klingon',
+    targetLanguage: 'en',
+  });
+
+  assert.equal(res.status, 422);
+  assert.ok(res.body.errors.some((e) => e.field === 'sourceLanguage'));
+});
+
 test('creating a meeting does not touch the media server', async () => {
   const before = lk.calls.length;
   const { token } = await h.makeUser();

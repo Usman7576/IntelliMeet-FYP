@@ -22,11 +22,22 @@ const roleFor = (meeting, userId) => (meeting.isHostUser(userId) ? 'HOST' : 'PAR
 /** POST /api/meetings */
 const createMeeting = async (req, res, next) => {
   try {
-    const { title, scheduledFor } = req.body;
+    const {
+      title, scheduledFor, durationMinutes, joinWindowMinutes, timezone, inviteeIds,
+      reminders,
+      sourceLanguage, targetLanguage,
+    } = req.body;
     const meeting = await meetingService.createMeeting({
       hostId: req.user._id,
       title,
       scheduledFor,
+      durationMinutes,
+      joinWindowMinutes,
+      timezone,
+      inviteeIds,
+      reminders,
+      sourceLanguage,
+      targetLanguage,
     });
     await meeting.populate('hostId', 'fullName');
 
@@ -35,6 +46,30 @@ const createMeeting = async (req, res, next) => {
         ...meetingService.toPublic(meeting, req.user._id),
         url: meetingUrl(meeting.meetingId),
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/** POST /api/meetings/:meetingId/reschedule (host) */
+const rescheduleMeeting = async (req, res, next) => {
+  try {
+    const meeting = await meetingService.rescheduleMeeting(req.meeting, req.body);
+    return sendSuccess(res, 200, 'Meeting rescheduled', {
+      meeting: meetingService.toPublic(meeting, req.user._id),
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/** POST /api/meetings/:meetingId/cancel (host) */
+const cancelMeeting = async (req, res, next) => {
+  try {
+    const meeting = await meetingService.cancelMeeting(req.meeting, req.body.reason);
+    return sendSuccess(res, 200, 'Meeting cancelled', {
+      meeting: meetingService.toPublic(meeting, req.user._id),
     });
   } catch (err) {
     next(err);
@@ -270,4 +305,6 @@ module.exports = {
   issueToken,
   removeParticipant,
   muteParticipant,
+  rescheduleMeeting,
+  cancelMeeting,
 };

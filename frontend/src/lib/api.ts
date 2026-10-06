@@ -77,6 +77,8 @@ export interface MeetingDto {
   isHost: boolean
   locked: boolean
   scheduledFor: string | null
+  sourceLanguage: string
+  targetLanguage: string
   startedAt: string | null
   endedAt: string | null
   createdAt: string
@@ -215,7 +217,12 @@ export const userApi = {
 
 export const meetingApi = {
   /** Create a meeting; the caller becomes host. The server generates the id. */
-  create: (body: { title?: string; scheduledFor?: string } = {}) =>
+  create: (body: {
+    title?: string
+    scheduledFor?: string
+    sourceLanguage?: string
+    targetLanguage?: string
+  } = {}) =>
     request<{ meeting: MeetingDto }>('/meetings', { method: 'POST', body: JSON.stringify(body) }),
 
   /** Meetings the caller hosted or attended, newest first. */

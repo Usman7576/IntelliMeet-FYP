@@ -31,6 +31,8 @@ const {
   updateMeetingValidation,
   listMeetingsValidation,
   muteValidation,
+  rescheduleMeetingValidation,
+  cancelMeetingValidation,
 } = require('../validators/meetingValidators');
 const {
   createMeeting,
@@ -41,6 +43,8 @@ const {
   issueToken,
   removeParticipant,
   muteParticipant,
+  rescheduleMeeting,
+  cancelMeeting,
 } = require('../controllers/meetingController');
 
 router.use(protect);
@@ -53,6 +57,22 @@ router.get('/:meetingId', meetingIdParam, loadMeeting, getMeeting);
 router.post('/:meetingId/token', tokenLimiter, meetingIdParam, loadMeeting, issueToken);
 
 router.patch('/:meetingId', meetingIdParam, loadMeeting, requireHost, updateMeetingValidation, updateMeeting);
+router.post(
+  '/:meetingId/reschedule',
+  meetingIdParam,
+  loadMeeting,
+  requireHost,
+  rescheduleMeetingValidation,
+  rescheduleMeeting
+);
+router.post(
+  '/:meetingId/cancel',
+  meetingIdParam,
+  loadMeeting,
+  requireHost,
+  cancelMeetingValidation,
+  cancelMeeting
+);
 router.post('/:meetingId/end', meetingIdParam, loadMeeting, requireHost, endMeeting);
 
 router.delete(

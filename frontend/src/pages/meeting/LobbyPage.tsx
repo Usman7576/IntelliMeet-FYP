@@ -8,6 +8,7 @@ import { useAuthStore } from "@/store/useAuthStore"
 import { meetingApi, describeApiError, toApiError, type MeetingDto } from "@/lib/api"
 import { normalizeMeetingId } from "@/lib/meetingId"
 import { saveJoinPrefs } from "@/lib/joinPrefs"
+import { LANGUAGES } from "@/lib/languages"
 import { useMediaDevices } from "@/hooks/useMediaDevices"
 import { useAudioLevel } from "@/hooks/useAudioLevel"
 
@@ -45,8 +46,8 @@ export function LobbyPage() {
   const [lookup, setLookup] = useState<LookupState>({ kind: "loading" })
   const [micOn, setMicOn] = useState(true)
   const [videoOn, setVideoOn] = useState(true)
-  const [sourceLang, setSourceLang] = useState(user?.preferences?.sourceLanguage || "en")
-  const [targetLang, setTargetLang] = useState(user?.preferences?.targetLanguage || "zh")
+  const [sourceLang, setSourceLang] = useState("en")
+  const [targetLang, setTargetLang] = useState("zh")
   const [isJoining, setIsJoining] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
 
@@ -93,6 +94,12 @@ export function LobbyPage() {
       cancelled = true
     }
   }, [meetingId])
+
+  useEffect(() => {
+    if (lookup.kind !== "ready" || isJoining) return
+    setSourceLang(lookup.meeting.sourceLanguage || user?.preferences?.sourceLanguage || "en")
+    setTargetLang(lookup.meeting.targetLanguage || user?.preferences?.targetLanguage || "zh")
+  }, [lookup, isJoining, user?.preferences?.sourceLanguage, user?.preferences?.targetLanguage])
 
   // ── 2. Camera / mic preview (only once the meeting is valid) ─────────
   useEffect(() => {
@@ -398,9 +405,11 @@ export function LobbyPage() {
                     <Select value={sourceLang} onValueChange={setSourceLang} disabled={isJoining}>
                       <SelectTrigger className="h-11 sm:h-10 bg-white border-[#E2E8F0] text-[#0F172A] rounded-xl"><SelectValue /></SelectTrigger>
                       <SelectContent className="bg-white border-[#E2E8F0] text-[#0F172A]">
-                        <SelectItem value="en">🇬🇧 English</SelectItem>
-                        <SelectItem value="ur">🇵🇰 Urdu</SelectItem>
-                        <SelectItem value="zh">🇨🇳 Chinese</SelectItem>
+                        {LANGUAGES.map((language) => (
+                          <SelectItem key={language.code} value={language.code}>
+                            {language.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -409,9 +418,11 @@ export function LobbyPage() {
                     <Select value={targetLang} onValueChange={setTargetLang} disabled={isJoining}>
                       <SelectTrigger className="h-11 sm:h-10 bg-white border-[#E2E8F0] text-[#0F172A] rounded-xl"><SelectValue /></SelectTrigger>
                       <SelectContent className="bg-white border-[#E2E8F0] text-[#0F172A]">
-                        <SelectItem value="en">🇬🇧 English</SelectItem>
-                        <SelectItem value="ur">🇵🇰 Urdu</SelectItem>
-                        <SelectItem value="zh">🇨🇳 Chinese</SelectItem>
+                        {LANGUAGES.map((language) => (
+                          <SelectItem key={language.code} value={language.code}>
+                            {language.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>

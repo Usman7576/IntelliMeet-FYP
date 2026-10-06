@@ -8,6 +8,7 @@ import { Copy, Calendar as CalendarIcon, Clock, CheckCircle2, ClipboardCheck } f
 import { useToastStore } from "@/store/useToastStore"
 import { meetingApi, describeApiError, type MeetingDto } from "@/lib/api"
 import { meetingLink } from "@/lib/meetingId"
+import { LANGUAGES } from "@/lib/languages"
 
 export function CreateMeetingPage() {
   const navigate = useNavigate()
@@ -39,6 +40,8 @@ export function CreateMeetingPage() {
       const { meeting } = await meetingApi.create({
         title: meetingDetails.title.trim() || "Untitled meeting",
         scheduledFor,
+        sourceLanguage: meetingDetails.primaryLang,
+        targetLanguage: meetingDetails.secondaryLang,
       })
       setCreated(meeting)
     } catch (err) {
@@ -155,9 +158,11 @@ export function CreateMeetingPage() {
                     <Select value={meetingDetails.primaryLang} onValueChange={(v) => setMeetingDetails({ ...meetingDetails, primaryLang: v })}>
                       <SelectTrigger className="h-11 sm:h-10"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="en">🇬🇧 English</SelectItem>
-                        <SelectItem value="ur">🇵🇰 Urdu</SelectItem>
-                        <SelectItem value="zh">🇨🇳 Chinese</SelectItem>
+                        {LANGUAGES.map((language) => (
+                          <SelectItem key={language.code} value={language.code}>
+                            {language.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -166,9 +171,11 @@ export function CreateMeetingPage() {
                     <Select value={meetingDetails.secondaryLang} onValueChange={(v) => setMeetingDetails({ ...meetingDetails, secondaryLang: v })}>
                       <SelectTrigger className="h-11 sm:h-10"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="en">🇬🇧 English</SelectItem>
-                        <SelectItem value="ur">🇵🇰 Urdu</SelectItem>
-                        <SelectItem value="zh">🇨🇳 Chinese</SelectItem>
+                        {LANGUAGES.map((language) => (
+                          <SelectItem key={language.code} value={language.code}>
+                            {language.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>

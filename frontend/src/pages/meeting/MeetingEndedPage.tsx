@@ -50,11 +50,6 @@ export function MeetingEndedPage() {
               Go to Dashboard
             </Button>
           </Link>
-          <Link to="/" className="w-full">
-            <Button variant="ghost" className="w-full h-11 sm:h-10 text-[#64748B] hover:text-[#0F172A]">
-              Return to Homepage
-            </Button>
-          </Link>
         </div>
       </div>
     </div>

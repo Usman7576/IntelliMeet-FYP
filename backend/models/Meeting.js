@@ -25,6 +25,25 @@ const participantHistorySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const inviteeSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    status: { type: String, enum: ['INVITED', 'ACCEPTED', 'DECLINED'], default: 'INVITED' },
+    invitedAt: { type: Date, default: Date.now },
+    respondedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const reminderSchema = new mongoose.Schema(
+  {
+    minutesBefore: { type: Number, required: true, min: 0, max: 10080 },
+    channel: { type: String, enum: ['IN_APP', 'EMAIL'], default: 'IN_APP' },
+    sentAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
 const meetingSchema = new mongoose.Schema(
   {
     /** Public, shareable code — e.g. abc-defg-hij */
@@ -53,7 +72,7 @@ const meetingSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ['CREATED', 'ACTIVE', 'ENDED'],
+      enum: ['SCHEDULED', 'CREATED', 'ACTIVE', 'ENDED', 'CANCELLED'],
       default: 'CREATED',
       index: true,
     },
@@ -61,16 +80,26 @@ const meetingSchema = new mongoose.Schema(
     /** Real-time room name (LiveKit later). Equals meetingId today. */
     roomName: { type: String, required: true },
 
-    /** Optional scheduled start (metadata only; does not gate joining) */
+    /** Scheduled start and join policy. A scheduled meeting is joinable from
+     * joinWindowMinutes before this time until durationMinutes after it. */
     scheduledFor: { type: Date, default: null },
+    durationMinutes: { type: Number, min: 1, max: 1440, default: 60 },
+    joinWindowMinutes: { type: Number, min: 0, max: 1440, default: 15 },
+    timezone: { type: String, trim: true, maxlength: 64, default: 'UTC' },
+
+    /** Defaults shown to participants before they choose their own pair. */
+    sourceLanguage: { type: String, required: true, default: 'en' },
+    targetLanguage: { type: String, required: true, default: 'zh' },
 
     startedAt: { type: Date, default: null },
     endedAt: { type: Date, default: null },
     endedReason: {
       type: String,
-      enum: ['HOST_ENDED', 'EMPTY_TIMEOUT', null],
+      enum: ['HOST_ENDED', 'EMPTY_TIMEOUT', 'SCHEDULED_EXPIRED', null],
       default: null,
     },
+    cancelledAt: { type: Date, default: null },
+    cancelledReason: { type: String, trim: true, maxlength: 200, default: null },
 
     settings: {
       locked: { type: Boolean, default: false },
@@ -82,6 +111,10 @@ const meetingSchema = new mongoose.Schema(
 
     /** Join history for the dashboard. Never used for presence. */
     participants: [participantHistorySchema],
+    /** Persisted invitations; references existing User documents. */
+    invitees: [inviteeSchema],
+    /** Reminder schedule; delivery is performed by a separate notification worker. */
+    reminders: { type: [reminderSchema], default: [] },
 
     recording: {
       status: {
@@ -102,6 +135,7 @@ const meetingSchema = new mongoose.Schema(
 
 meetingSchema.index({ hostId: 1, createdAt: -1 });
 meetingSchema.index({ 'participants.userId': 1, createdAt: -1 });
+meetingSchema.index({ 'invitees.userId': 1, scheduledFor: 1 });
 
 /** True if the given user id is the host of this meeting */
 meetingSchema.methods.isHostUser = function (userId) {
@@ -110,7 +144,11 @@ meetingSchema.methods.isHostUser = function (userId) {
 
 /** True if the given user id has been banned from this meeting */
 meetingSchema.methods.isBanned = function (userId) {
-  return this.bannedUserIds.some((id) => String(id) === String(userId));
+  return (this.bannedUserIds || []).some((id) => String(id) === String(userId));
+};
+
+meetingSchema.methods.isInvitee = function (userId) {
+  return (this.invitees || []).some((invitee) => String(invitee.userId) === String(userId));
 };
 
 module.exports = mongoose.model('Meeting', meetingSchema);
