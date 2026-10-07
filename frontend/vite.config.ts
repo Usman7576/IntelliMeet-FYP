@@ -66,6 +66,12 @@ export default defineConfig(({ mode }) => {
    * and printed on startup.
    */
   const lan = mode === 'lan'
+  /**
+   * `npm run dev:public` (mode "public"): served through an ngrok https link.
+   * ngrok terminates TLS, so Vite stays plain http locally. The browser sees
+   * https on port 443, so hot reload must connect there too.
+   */
+  const isPublic = mode === 'public'
 
   return {
     plugins: [react(), tailwindcss(), ...(lan ? [basicSsl(), printNipUrls()] : [])],
@@ -78,7 +84,8 @@ export default defineConfig(({ mode }) => {
       host: lan ? true : undefined,
       // Vite rejects unknown Host headers (DNS-rebinding protection); allow
       // the nip.io names used for Google sign-in on other devices.
-      allowedHosts: lan ? ['.nip.io'] : undefined,
+      allowedHosts: lan ? ['.nip.io'] : isPublic ? ['.ngrok-free.app', '.ngrok-free.dev', '.ngrok.app', '.ngrok.dev'] : undefined,
+      hmr: isPublic ? { clientPort: 443 } : undefined,
       proxy: {
         // REST API. Same-origin from the browser's point of view, so there is
         // no CORS preflight and no mixed-content block when the page is https.
