@@ -554,10 +554,11 @@ const googleAuth = async (req, res, next) => {
       if (!user.googleId) {
         user.googleId = googleId;
         user.authProvider = 'google';
-        if (picture && !user.profilePicture) {
-          user.profilePicture = picture;
-        }
-        await user.save({ validateBeforeSave: false });
+      }
+      // Fill in the Google photo for accounts that do not have one yet
+      // (saved together with lastLoginAt below).
+      if (picture && !user.profilePicture) {
+        user.profilePicture = picture;
       }
     } else {
       // 3b. User does not exist: Create new user via Google
