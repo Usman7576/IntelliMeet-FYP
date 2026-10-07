@@ -14,6 +14,7 @@
 
 const { body, validationResult } = require('express-validator');
 const { sendError } = require('../utils/apiResponse');
+const { rejectDisposableEmail } = require('../utils/disposableEmail');
 
 // ============================================================
 // Validation Result Handler
@@ -71,6 +72,8 @@ const registerValidation = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
+    // No verification code is ever sent to a throwaway inbox.
+    .custom(rejectDisposableEmail)
     .normalizeEmail(), // Lowercase, remove dots in gmail, etc.
 
   mustBeText(body('password'), 'Password')

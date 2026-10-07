@@ -1,5 +1,7 @@
 const nodemailer = require('nodemailer');
 const config = require('../config/environment');
+const ApiError = require('./ApiError');
+const { isDisposableEmail, DISPOSABLE_EMAIL_MESSAGE } = require('./disposableEmail');
 
 /**
  * ============================================================
@@ -58,6 +60,11 @@ const createTransporter = async () => {
  * @param {string} otp - The 6-digit OTP code
  */
 const sendOtpEmail = async (to, otp) => {
+  // Last line of defence: whatever route got here, a verification code is
+  // never sent to a disposable / temporary inbox.
+  if (await isDisposableEmail(to)) {
+    throw ApiError.of(422, 'DISPOSABLE_EMAIL', DISPOSABLE_EMAIL_MESSAGE);
+  }
   const transporter = await createTransporter();
 
   const mailOptions = {

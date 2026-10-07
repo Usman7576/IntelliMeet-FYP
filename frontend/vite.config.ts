@@ -3,6 +3,40 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import basicSsl from '@vitejs/plugin-basic-ssl'
 import path from 'path'
+import os from 'os'
+import type { Plugin } from 'vite'
+
+/** This PC's IPv4 addresses on the local network (Wi-Fi / Ethernet). */
+function lanAddresses(): string[] {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((i): i is os.NetworkInterfaceInfo => !!i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))
+    .map((i) => i.address)
+}
+
+/** 192.168.1.5 → 192-168-1-5.nip.io, a public name that resolves back to the IP. */
+const nipHost = (ip: string) => `${ip.replace(/\./g, '-')}.nip.io`
+
+/**
+ * Prints the Google-friendly LAN address next to Vite's own URLs, plus the
+ * exact origin to register on the Google OAuth client.
+ */
+function printNipUrls(): Plugin {
+  return {
+    name: 'intellimeet:print-nip-urls',
+    configureServer(server) {
+      server.httpServer?.once('listening', () => {
+        const port = server.config.server.port ?? 5173
+        setTimeout(() => {
+          for (const ip of lanAddresses()) {
+            const url = `https://${nipHost(ip)}:${port}`
+            server.config.logger.info(`  ➜  Google:  \x1b[36m${url}/\x1b[0m  (open this on other devices; add it as an Authorized JavaScript origin)`)
+          }
+        }, 50)
+      })
+    },
+  }
+}
 
 /**
  * Where the Express API listens on THIS machine. The dev server proxies to it,
@@ -25,12 +59,16 @@ export default defineConfig(({ mode }) => {
    *                  self-signed certificate; each device accepts it once.
    *
    * Plain `npm run dev` is unchanged: http://localhost:5173, this machine only.
-   * That matters because Google sign-in is registered for that exact origin.
+   *
+   * Google sign-in refuses raw IP origins, so other devices should open the
+   * nip.io name instead (https://192-168-1-5.nip.io:5173) — a public DNS name
+   * that points at the same private IP. It is allowed via allowedHosts below,
+   * and printed on startup.
    */
   const lan = mode === 'lan'
 
   return {
-    plugins: [react(), tailwindcss(), ...(lan ? [basicSsl()] : [])],
+    plugins: [react(), tailwindcss(), ...(lan ? [basicSsl(), printNipUrls()] : [])],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
@@ -38,6 +76,9 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: lan ? true : undefined,
+      // Vite rejects unknown Host headers (DNS-rebinding protection); allow
+      // the nip.io names used for Google sign-in on other devices.
+      allowedHosts: lan ? ['.nip.io'] : undefined,
       proxy: {
         // REST API. Same-origin from the browser's point of view, so there is
         // no CORS preflight and no mixed-content block when the page is https.

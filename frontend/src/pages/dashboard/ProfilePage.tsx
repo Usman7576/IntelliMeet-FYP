@@ -4,11 +4,12 @@ import { Input } from "@/components/ui/Input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/Select"
 import { Avatar } from "@/components/ui/Avatar"
+import { ProfilePhotoEditor } from "@/components/common/ProfilePhotoEditor"
 import { Badge } from "@/components/ui/Badge"
 import { Eye, EyeOff, Loader2, AlertTriangle } from "lucide-react"
 import { useToastStore } from "@/store/useToastStore"
 import { useAuthStore, mapBackendUser } from "@/store/useAuthStore"
-import { userApi, ApiError } from "@/lib/api"
+import { userApi, ApiError, describeApiError } from "@/lib/api"
 import { useNavigate } from "react-router-dom"
 
 export function ProfilePage() {
@@ -56,7 +57,9 @@ export function ProfilePage() {
       addToast({ message: "Profile & Preferences updated successfully", variant: "success" })
     } catch (err) {
       if (err instanceof ApiError) {
-        addToast({ message: err.message, variant: "error" })
+        // describeApiError surfaces the field message (e.g. "disposable email
+        // addresses aren't allowed") instead of a bare "Validation failed".
+        addToast({ message: describeApiError(err), variant: "error" })
       } else {
         addToast({ message: "Failed to save. Please try again.", variant: "error" })
       }
@@ -119,9 +122,7 @@ export function ProfilePage() {
       {/* Profile Header */}
       <Card className="bg-gradient-to-br from-[#F8FAFC] to-[#FFFFFF] border-[#E2E8F0]">
         <CardContent className="flex flex-col sm:flex-row items-center gap-4 p-5 sm:gap-6 sm:p-8">
-          <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-full bg-[#EFF6FF] text-[#3B82F6] flex items-center justify-center text-2xl sm:text-3xl font-bold uppercase">
-            {profile.name.substring(0, 2)}
-          </div>
+          <ProfilePhotoEditor name={profile.name} />
           <div className="min-w-0 max-w-full text-center sm:text-left">
             <h2 className="text-xl sm:text-2xl font-bold font-display text-[#0F172A] break-words">{profile.name}</h2>
             <p className="text-[#64748B] mt-1 break-words">{profile.email}</p>
@@ -131,9 +132,6 @@ export function ProfilePage() {
               </span>
             </div>
           </div>
-          {/* "Change Avatar" was removed rather than left as a dead primary
-              button: there is no avatar upload or storage, so clicking it did
-              nothing at all. Restore it when profile pictures are implemented. */}
         </CardContent>
       </Card>
 

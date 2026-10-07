@@ -93,3 +93,16 @@
   .text-5xl { font-size: 3rem; }
   .text-6xl { font-size: 3.75rem; }
 }
+
+/* Date / time inputs that show our own leading icon: hide the browser's
+   built-in picker icon (it duplicated ours and got clipped in narrow
+   columns). The whole field opens the picker on click instead. */
+.picker-input::-webkit-calendar-picker-indicator {
+  display: none;
+}
+.picker-input {
+  cursor: pointer;
+}
+.picker-input::-webkit-datetime-edit {
+  padding: 0;
+}

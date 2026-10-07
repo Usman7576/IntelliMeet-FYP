@@ -44,6 +44,16 @@ const initialForm = (type: MeetingType): FormState => ({
 
 const labelClass = "block text-[13px] font-medium text-[#0F172A] mb-1.5"
 
+/** Clicking anywhere in a date/time field opens the browser's picker
+ *  (its own icon is hidden by the .picker-input CSS). */
+const openPicker = (e: React.MouseEvent<HTMLInputElement>) => {
+  try {
+    e.currentTarget.showPicker?.()
+  } catch {
+    /* not allowed in this context (e.g. cross-origin iframe): typing still works */
+  }
+}
+
 /** Email chips: type or paste addresses, Enter / comma / blur adds them. */
 function InviteeField({
   value,
@@ -463,7 +473,7 @@ export function CreateMeetingPage() {
 
               {form.type === "scheduled" && (
                 <div className="space-y-5 rounded-lg border border-[#E2E8F0] bg-white p-4 sm:p-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-[1.25fr_1fr_1fr] gap-4">
                     <Input
                       label="Date"
                       type="date"
@@ -472,7 +482,8 @@ export function CreateMeetingPage() {
                       min={today}
                       value={form.date}
                       onChange={(e) => update({ date: e.target.value })}
-                      className="h-11 sm:h-10 text-[16px] sm:text-sm"
+                      onClick={openPicker}
+                      className="picker-input h-11 sm:h-10 pr-3 text-[16px] sm:text-sm"
                     />
                     <Input
                       label="Start time"
@@ -482,7 +493,8 @@ export function CreateMeetingPage() {
                       step={300}
                       value={form.time}
                       onChange={(e) => update({ time: e.target.value })}
-                      className="h-11 sm:h-10 text-[16px] sm:text-sm"
+                      onClick={openPicker}
+                      className="picker-input h-11 sm:h-10 pr-3 text-[16px] sm:text-sm"
                     />
                     <div>
                       <label className={labelClass}>Duration</label>

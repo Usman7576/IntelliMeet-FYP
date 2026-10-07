@@ -9,6 +9,7 @@
 
 const { body } = require('express-validator');
 const { validate, mustBeText } = require('./authValidators');
+const { rejectDisposableEmail } = require('../utils/disposableEmail');
 
 // ============================================================
 // Update Profile Validation Rules
@@ -29,6 +30,7 @@ const updateProfileValidation = [
     .withMessage('Email cannot be empty')
     .isEmail()
     .withMessage('Please provide a valid email address')
+    .custom(rejectDisposableEmail)
     .normalizeEmail(),
 
   // Required by the controller only when the email is actually changing.

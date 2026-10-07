@@ -71,7 +71,10 @@ app.use(
 app.use('/api', generalLimiter);
 
 // ---- 5. Body Parsers ----
-// Limit payload size to prevent large payload attacks
+// Limit payload size to prevent large payload attacks. The profile photo
+// upload is the one exception: it carries a small, browser-resized image, so
+// it gets its own parser first (the global one then skips a parsed body).
+app.use('/api/users/profile/avatar', express.json({ limit: '400kb' }));
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 

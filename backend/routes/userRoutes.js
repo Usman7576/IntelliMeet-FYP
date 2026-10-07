@@ -7,6 +7,8 @@
  *
  * GET   /api/users/profile       — Get current user profile
  * PATCH /api/users/preferences   — Update language preferences
+ * PUT   /api/users/profile/avatar — Set profile photo (small image data URL)
+ * DELETE /api/users/profile/avatar — Remove profile photo
  * ============================================================
  */
 
@@ -19,6 +21,8 @@ const {
   updatePreferences,
   updatePassword,
   deleteAccount,
+  updateAvatar,
+  removeAvatar,
 } = require('../controllers/authController');
 const { protect } = require('../middleware/authMiddleware');
 const {
@@ -35,6 +39,8 @@ router.use(protect);
 router.get('/profile', getProfile);
 router.put('/profile', updateProfileValidation, updateProfile);
 router.delete('/profile', deleteAccount);
+router.put('/profile/avatar', updateAvatar);
+router.delete('/profile/avatar', removeAvatar);
 router.patch('/preferences', updatePreferencesValidation, updatePreferences);
 router.put('/password', updatePasswordValidation, updatePassword);
 

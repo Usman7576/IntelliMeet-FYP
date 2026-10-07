@@ -9,38 +9,9 @@ import { PageTransition } from "@/components/layout/PageTransition"
 import { AnimatePresence, motion } from "framer-motion"
 import { ToastContainer } from "@/components/ui/ToastContainer"
 import { Logo } from "@/components/common/Logo"
+import { UserAvatar } from "@/components/common/UserAvatar"
 import { useNotifications, type NotificationKind } from "@/hooks/useNotifications"
 import { relativeTime } from "@/lib/schedule"
-
-/** "Muhammad Sohaib" → "MS", "Ali" → "AL", "" → "?" */
-function initialsOf(name?: string | null): string {
-  const parts = (name || "").trim().split(/\s+/).filter(Boolean)
-  if (!parts.length) return "?"
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
-}
-
-/** Profile photo when there is one (Google sign-in), otherwise initials. */
-function UserAvatar({ name, url, className }: { name?: string | null; url?: string | null; className: string }) {
-  const [broken, setBroken] = useState(false)
-  useEffect(() => setBroken(false), [url])
-  if (url && !broken) {
-    return (
-      <img
-        src={url}
-        alt=""
-        referrerPolicy="no-referrer"
-        onError={() => setBroken(true)}
-        className={`${className} object-cover`}
-      />
-    )
-  }
-  return (
-    <span className={`${className} flex items-center justify-center bg-[#EFF6FF] font-semibold text-[#3B82F6]`} aria-hidden="true">
-      {initialsOf(name)}
-    </span>
-  )
-}
 
 const NOTIFICATION_STYLE: Record<NotificationKind, { icon: typeof Bell; className: string }> = {
   invitation: { icon: CalendarPlus, className: "bg-[#EEF2FF] text-[#4F46E5]" },

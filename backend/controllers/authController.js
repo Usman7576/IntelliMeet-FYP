@@ -300,6 +300,58 @@ const updatePassword = async (req, res, next) => {
 };
 
 // ============================================================
+// PUT /api/users/profile/avatar   ·   DELETE /api/users/profile/avatar
+// ============================================================
+/**
+ * Profile photo. The browser crops and resizes the picture before upload, so
+ * what arrives is a small JPEG/PNG/WebP data URL, stored on the user record
+ * and returned in profilePicture like a Google photo URL would be.
+ */
+const AVATAR_MAX_BYTES = 256 * 1024;
+const AVATAR_DATA_URL = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+/** File signatures, so a renamed non-image is refused even with an image MIME type. */
+const AVATAR_MAGIC = {
+  jpeg: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  png: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  webp: (b) => b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP',
+};
+
+const updateAvatar = async (req, res, next) => {
+  try {
+    const { image } = req.body;
+    const match = typeof image === 'string' ? AVATAR_DATA_URL.exec(image) : null;
+    if (!match) {
+      throw ApiError.of(422, 'INVALID_IMAGE', 'Upload a JPEG, PNG or WebP image.');
+    }
+    const bytes = Buffer.from(match[2], 'base64');
+    if (bytes.length > AVATAR_MAX_BYTES) {
+      throw ApiError.of(413, 'IMAGE_TOO_LARGE', 'That image is too large. Please choose a smaller one.');
+    }
+    if (!AVATAR_MAGIC[match[1]](bytes)) {
+      throw ApiError.of(422, 'INVALID_IMAGE', 'That file is not a valid image.');
+    }
+
+    req.user.profilePicture = image;
+    await req.user.save({ validateBeforeSave: false });
+    return sendSuccess(res, 200, 'Profile photo updated', { user: req.user.toSanitizedJSON() });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const removeAvatar = async (req, res, next) => {
+  try {
+    // Empty string (not null) records "removed on purpose", so the next
+    // Google sign-in does not quietly put the Google photo back.
+    req.user.profilePicture = '';
+    await req.user.save({ validateBeforeSave: false });
+    return sendSuccess(res, 200, 'Profile photo removed', { user: req.user.toSanitizedJSON() });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ============================================================
 // DELETE /api/users/profile
 // ============================================================
 /**
@@ -555,9 +607,10 @@ const googleAuth = async (req, res, next) => {
         user.googleId = googleId;
         user.authProvider = 'google';
       }
-      // Fill in the Google photo for accounts that do not have one yet
-      // (saved together with lastLoginAt below).
-      if (picture && !user.profilePicture) {
+      // Fill in the Google photo for accounts that have never had one
+      // (saved together with lastLoginAt below). An empty string means the
+      // user removed their photo on purpose, so it is left alone.
+      if (picture && user.profilePicture == null) {
         user.profilePicture = picture;
       }
     } else {
@@ -602,4 +655,6 @@ module.exports = {
   updatePassword,
   deleteAccount,
   googleAuth,
+  updateAvatar,
+  removeAvatar,
 };

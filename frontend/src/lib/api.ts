@@ -260,6 +260,13 @@ export const userApi = {
     request<{ success: boolean }>('/users/password', { method: 'PUT', body: JSON.stringify(body) }),
 
   deleteAccount: () => request<{ success: boolean }>('/users/profile', { method: 'DELETE' }),
+
+  /** Set the profile photo from a small (already resized) image data URL. */
+  uploadAvatar: (image: string) =>
+    request<{ user: BackendUser }>('/users/profile/avatar', { method: 'PUT', body: JSON.stringify({ image }) }),
+
+  /** Remove the profile photo; initials are shown instead. */
+  removeAvatar: () => request<{ user: BackendUser }>('/users/profile/avatar', { method: 'DELETE' }),
 }
 
 // ============================================================
@@ -397,6 +404,10 @@ export function describeApiError(err: unknown): string {
       return 'Pick a start time in the future.'
     case 'INVALID_INVITEES':
       return e.message || 'One or more invitees are not valid.'
+    case 'INVALID_IMAGE':
+      return e.message || 'That file is not a supported image.'
+    case 'IMAGE_TOO_LARGE':
+      return 'That image is too large. Please choose a smaller one.'
     case 'VALIDATION_FAILED':
       return e.errors[0]?.message || e.message || 'Some details are not valid.'
     case 'MEETING_LOCKED':
