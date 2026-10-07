@@ -43,6 +43,7 @@ export interface BackendUser {
   fullName: string
   email: string
   phoneNumber?: string
+  profilePicture?: string | null
   preferences: {
     spokenLanguage: string
     listeningLanguage: string
@@ -53,7 +54,40 @@ export interface BackendUser {
   updatedAt: string
 }
 
-export type MeetingStatusDto = 'CREATED' | 'ACTIVE' | 'ENDED'
+/**
+ * CREATED: instant meeting nobody has joined · SCHEDULED: has a future start
+ * ACTIVE: someone is in · ENDED / CANCELLED: terminal
+ */
+export type MeetingStatusDto = 'CREATED' | 'SCHEDULED' | 'ACTIVE' | 'ENDED' | 'CANCELLED'
+
+export type ReminderChannel = 'IN_APP' | 'EMAIL'
+
+export interface ReminderDto {
+  minutesBefore: number
+  channel: ReminderChannel
+  sentAt: string | null
+}
+
+export interface InviteeDto {
+  userId: string | null
+  email: string | null
+  status: 'INVITED' | 'ACCEPTED' | 'DECLINED'
+  invitedAt: string
+  respondedAt: string | null
+}
+
+/** Fields the host sets when scheduling or editing a meeting */
+export interface ScheduleInput {
+  title?: string
+  scheduledFor?: string
+  durationMinutes?: number
+  joinWindowMinutes?: number
+  timezone?: string
+  inviteeEmails?: string[]
+  reminders?: { minutesBefore: number; channel: ReminderChannel }[]
+  sourceLanguage?: string
+  targetLanguage?: string
+}
 
 export interface LiveKitTokenDto {
   /** Short-lived JWT scoped to exactly one room */
@@ -75,12 +109,29 @@ export interface MeetingDto {
   status: MeetingStatusDto
   host: { id: string; name: string | null }
   isHost: boolean
+  /** The viewer has been in this meeting at least once */
+  joined: boolean
   locked: boolean
   scheduledFor: string | null
+  durationMinutes: number
+  joinWindowMinutes: number
+  timezone: string
+  /** When non-hosts may join a scheduled meeting; null when unscheduled */
+  opensAt: string | null
+  closesAt: string | null
+  /** Full guest list for the host; empty for everyone else */
+  invitees: InviteeDto[]
+  inviteeCount: number
+  /** Only invited people (and the host) can join */
+  inviteOnly: boolean
+  reminders: ReminderDto[]
   sourceLanguage: string
   targetLanguage: string
   startedAt: string | null
   endedAt: string | null
+  endedReason: 'HOST_ENDED' | 'EMPTY_TIMEOUT' | 'SCHEDULED_EXPIRED' | null
+  cancelledAt: string | null
+  cancelledReason: string | null
   createdAt: string
   participantCount: number
   url?: string
@@ -216,16 +267,31 @@ export const userApi = {
 // ============================================================
 
 export const meetingApi = {
-  /** Create a meeting; the caller becomes host. The server generates the id. */
-  create: (body: {
-    title?: string
-    scheduledFor?: string
-    sourceLanguage?: string
-    targetLanguage?: string
-  } = {}) =>
+  /**
+   * Create a meeting; the caller becomes host. The server generates the id.
+   * With scheduledFor it is a SCHEDULED meeting and invitees are emailed.
+   */
+  create: (body: ScheduleInput = {}) =>
     request<{ meeting: MeetingDto }>('/meetings', { method: 'POST', body: JSON.stringify(body) }),
 
-  /** Meetings the caller hosted or attended, newest first. */
+  /**
+   * Host only: change the time and details of a meeting that has not started.
+   * Newly added invitees get an invitation; existing ones hear about time changes.
+   */
+  reschedule: (meetingId: string, body: ScheduleInput & { scheduledFor: string }) =>
+    request<{ meeting: MeetingDto }>(`/meetings/${encodeURIComponent(meetingId)}/reschedule`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** Host only: call off a meeting that has not started. Invitees are emailed. */
+  cancel: (meetingId: string, reason?: string) =>
+    request<{ meeting: MeetingDto }>(`/meetings/${encodeURIComponent(meetingId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+
+  /** Meetings the caller hosts, attended or is invited to, newest first. */
   list: (status?: MeetingStatusDto) =>
     request<{ meetings: MeetingDto[] }>(`/meetings${status ? `?status=${status}` : ''}`, { method: 'GET' }),
 
@@ -315,6 +381,24 @@ export function describeApiError(err: unknown): string {
       return 'Meeting not found. Check the code and try again.'
     case 'MEETING_ENDED':
       return 'This meeting has ended.'
+    case 'MEETING_CANCELLED':
+      return 'This meeting was cancelled by the host.'
+    case 'MEETING_EXPIRED':
+      return 'The time for this scheduled meeting has passed.'
+    case 'MEETING_NOT_OPEN':
+      return "This meeting hasn't opened yet. You can join shortly before the start time."
+    case 'NOT_INVITED':
+      return "This meeting is invite-only and your account isn't on the guest list."
+    case 'MEETING_NOT_RESCHEDULABLE':
+      return 'This meeting has already started or finished, so it can no longer be changed.'
+    case 'MEETING_NOT_CANCELLABLE':
+      return 'This meeting is in progress or finished, so it can no longer be cancelled.'
+    case 'INVALID_SCHEDULE':
+      return 'Pick a start time in the future.'
+    case 'INVALID_INVITEES':
+      return e.message || 'One or more invitees are not valid.'
+    case 'VALIDATION_FAILED':
+      return e.errors[0]?.message || e.message || 'Some details are not valid.'
     case 'MEETING_LOCKED':
       return 'The host has locked this meeting.'
     case 'PARTICIPANT_BANNED':

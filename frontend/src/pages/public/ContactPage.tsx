@@ -4,7 +4,7 @@ import { Mail, MapPin, Phone, ArrowLeft } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 
 /** Where the contact form's message is addressed. */
-const SUPPORT_EMAIL = "support@intellimeet.app"
+const SUPPORT_EMAIL = "intellimeet84@gmail.com"
 
 export function ContactPage() {
   const navigate = useNavigate()
@@ -42,8 +42,7 @@ export function ContactPage() {
               </div>
               <div className="min-w-0">
                 <h3 className="text-xl font-bold text-[#0F172A] dark:text-white mb-1">Email</h3>
-                <p className="text-[#64748B] dark:text-[#94A3B8] break-words">support@intellimeet.app</p>
-                <p className="text-[#64748B] dark:text-[#94A3B8] break-words">sales@intellimeet.app</p>
+                <p className="text-[#64748B] dark:text-[#94A3B8] break-words">{SUPPORT_EMAIL}</p>
               </div>
             </div>
 

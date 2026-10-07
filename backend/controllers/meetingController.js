@@ -9,12 +9,18 @@
  */
 
 const meetingService = require('../services/meetingService');
+const notifications = require('../services/meetingNotifications');
 const livekitService = require('../services/livekitService');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/apiResponse');
 const config = require('../config/environment');
 
 const meetingUrl = (meetingId) => `${config.FRONTEND_URL}/meet/${meetingId}`;
+
+/** Fire-and-forget: email must never delay or fail the API response. */
+const inBackground = (label, promise) => {
+  Promise.resolve(promise).catch((err) => console.warn(`[Meeting] ${label} failed:`, err.message));
+};
 
 /** HOST or PARTICIPANT for this user, derived from the database only. */
 const roleFor = (meeting, userId) => (meeting.isHostUser(userId) ? 'HOST' : 'PARTICIPANT');
@@ -23,7 +29,7 @@ const roleFor = (meeting, userId) => (meeting.isHostUser(userId) ? 'HOST' : 'PAR
 const createMeeting = async (req, res, next) => {
   try {
     const {
-      title, scheduledFor, durationMinutes, joinWindowMinutes, timezone, inviteeIds,
+      title, scheduledFor, durationMinutes, joinWindowMinutes, timezone, inviteeIds, inviteeEmails,
       reminders,
       sourceLanguage, targetLanguage,
     } = req.body;
@@ -35,11 +41,16 @@ const createMeeting = async (req, res, next) => {
       joinWindowMinutes,
       timezone,
       inviteeIds,
+      inviteeEmails,
       reminders,
       sourceLanguage,
       targetLanguage,
     });
     await meeting.populate('hostId', 'fullName');
+
+    if (meeting.scheduledFor && meeting.invitees.length) {
+      inBackground('invitation email', notifications.sendInvitations(meeting, meeting.invitees));
+    }
 
     return sendSuccess(res, 201, 'Meeting created', {
       meeting: {
@@ -55,9 +66,27 @@ const createMeeting = async (req, res, next) => {
 /** POST /api/meetings/:meetingId/reschedule (host) */
 const rescheduleMeeting = async (req, res, next) => {
   try {
-    const meeting = await meetingService.rescheduleMeeting(req.meeting, req.body);
+    const { meeting, timeChanged, addedInvitees } = await meetingService.rescheduleMeeting(req.meeting, req.body);
+
+    // New guests get a full invitation; everyone already on the list hears
+    // about a time change. The host made the change, so is not emailed.
+    if (addedInvitees.length) {
+      inBackground('invitation email', notifications.sendInvitations(meeting, addedInvitees));
+    }
+    if (timeChanged) {
+      const isNew = (r) => addedInvitees.some((a) => a.email && a.email === r.email.toLowerCase());
+      inBackground(
+        'reschedule email',
+        meetingService
+          .notificationRecipients(meeting, { includeHost: false })
+          .then((recipients) => notifications.sendRescheduled(meeting, recipients.filter((r) => !isNew(r))))
+      );
+    }
     return sendSuccess(res, 200, 'Meeting rescheduled', {
-      meeting: meetingService.toPublic(meeting, req.user._id),
+      meeting: {
+        ...meetingService.toPublic(meeting, req.user._id),
+        url: meetingUrl(meeting.meetingId),
+      },
     });
   } catch (err) {
     next(err);
@@ -67,7 +96,16 @@ const rescheduleMeeting = async (req, res, next) => {
 /** POST /api/meetings/:meetingId/cancel (host) */
 const cancelMeeting = async (req, res, next) => {
   try {
+    const wasCancelled = req.meeting.status === 'CANCELLED';
     const meeting = await meetingService.cancelMeeting(req.meeting, req.body.reason);
+    if (!wasCancelled && meeting.scheduledFor && meeting.invitees.length) {
+      inBackground(
+        'cancellation email',
+        meetingService
+          .notificationRecipients(meeting, { includeHost: false })
+          .then((recipients) => notifications.sendCancelled(meeting, recipients))
+      );
+    }
     return sendSuccess(res, 200, 'Meeting cancelled', {
       meeting: meetingService.toPublic(meeting, req.user._id),
     });
@@ -79,7 +117,7 @@ const cancelMeeting = async (req, res, next) => {
 /** GET /api/meetings */
 const listMyMeetings = async (req, res, next) => {
   try {
-    const meetings = await meetingService.listForUser(req.user._id, { status: req.query.status });
+    const meetings = await meetingService.listForUser(req.user, { status: req.query.status });
     return sendSuccess(res, 200, 'Meetings retrieved', {
       meetings: meetings.map((m) => ({
         ...meetingService.toPublic(m, req.user._id),

@@ -17,6 +17,8 @@ export interface User {
   name: string
   email: string
   phoneNumber?: string
+  /** Profile photo URL (set by Google sign-in); null when there is none */
+  avatarUrl?: string | null
   preferences: {
     sourceLanguage: string
     targetLanguage: string
@@ -80,6 +82,7 @@ export function mapBackendUser(backendUser: {
   fullName: string
   email: string
   phoneNumber?: string
+  profilePicture?: string | null
   preferences?: {
     spokenLanguage?: string
     listeningLanguage?: string
@@ -90,6 +93,7 @@ export function mapBackendUser(backendUser: {
     name: backendUser.fullName,
     email: backendUser.email,
     phoneNumber: backendUser.phoneNumber,
+    avatarUrl: backendUser.profilePicture || null,
     preferences: {
       sourceLanguage: backendUser.preferences?.spokenLanguage || 'en',
       targetLanguage: backendUser.preferences?.listeningLanguage || 'en',

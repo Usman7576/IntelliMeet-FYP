@@ -25,6 +25,7 @@ const connectDB = require('./config/db');
 const { verifyToken } = require('./utils/jwt');
 const User = require('./models/User');
 const meetingService = require('./services/meetingService');
+const meetingScheduler = require('./services/meetingScheduler');
 const { normalizeMeetingId } = require('./utils/meetingId');
 
 // HTTP Server & Socket.io
@@ -405,6 +406,9 @@ const startServer = async () => {
   try {
     // Connect to MongoDB before accepting requests
     await connectDB();
+
+    // Scheduled-meeting reminders and expiry (needs the database)
+    meetingScheduler.start();
 
     server.listen(config.PORT, () => {
       console.log(`

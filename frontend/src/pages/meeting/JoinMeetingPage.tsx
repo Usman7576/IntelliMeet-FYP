@@ -34,8 +34,8 @@ export function JoinMeetingPage() {
       // The server is the only authority on whether a meeting exists.
       // A wrong code is an error here — it never creates a meeting.
       const { meeting } = await meetingApi.get(normalized)
-      if (meeting.status === "ENDED") {
-        setError("This meeting has ended.")
+      if (meeting.status === "ENDED" || meeting.status === "CANCELLED") {
+        setError(meeting.status === "CANCELLED" ? "This meeting was cancelled by the host." : "This meeting has ended.")
         return
       }
       navigate(`/meet/${meeting.meetingId}`)

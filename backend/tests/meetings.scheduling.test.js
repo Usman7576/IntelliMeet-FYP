@@ -17,10 +17,12 @@ const create = (token, body) => h.api('/api/meetings', { method: 'POST', token, 
 const tokenPath = (id) => `/api/meetings/${id}/token`;
 
 test('scheduled meetings persist a join policy and refuse tokens before the join window', async () => {
-  const { token } = await h.makeUser();
+  const { token: hostToken } = await h.makeUser();
+  const { token, email } = await h.makeUser();
   const when = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-  const created = await create(token, {
+  const created = await create(hostToken, {
     title: 'Future review',
+    inviteeEmails: [email],
     scheduledFor: when,
     durationMinutes: 45,
     joinWindowMinutes: 10,
@@ -33,7 +35,7 @@ test('scheduled meetings persist a join policy and refuse tokens before the join
 
   assert.equal(created.status, 201);
   const meeting = created.body.data.meeting;
-  assert.equal(meeting.status, 'CREATED');
+  assert.equal(meeting.status, 'SCHEDULED');
   assert.equal(meeting.durationMinutes, 45);
   assert.equal(meeting.joinWindowMinutes, 10);
   assert.equal(meeting.timezone, 'Asia/Karachi');
@@ -70,7 +72,7 @@ test('host can reschedule and cancel a meeting, and cancellation blocks joins', 
     },
   });
   assert.equal(moved.status, 200);
-  assert.equal(moved.body.data.meeting.status, 'CREATED');
+  assert.equal(moved.body.data.meeting.status, 'SCHEDULED');
   assert.equal(moved.body.data.meeting.durationMinutes, 90);
   assert.equal(moved.body.data.meeting.reminders[0].minutesBefore, 30);
 

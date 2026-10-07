@@ -1,11 +1,53 @@
 import { useState, useEffect, useRef } from "react"
 import { Outlet, Link, useLocation, useNavigate } from "react-router-dom"
-import { LayoutDashboard, Video, ClipboardList, Settings, User as UserIcon, LogOut, Bell, Menu } from "lucide-react"
+import {
+  LayoutDashboard, Video, ClipboardList, Settings, User as UserIcon, LogOut, Bell, Menu, CalendarPlus, Clock,
+  Radio, CalendarX, Loader2,
+} from "lucide-react"
 import { useAuthStore } from "@/store/useAuthStore"
 import { PageTransition } from "@/components/layout/PageTransition"
 import { AnimatePresence, motion } from "framer-motion"
 import { ToastContainer } from "@/components/ui/ToastContainer"
 import { Logo } from "@/components/common/Logo"
+import { useNotifications, type NotificationKind } from "@/hooks/useNotifications"
+import { relativeTime } from "@/lib/schedule"
+
+/** "Muhammad Sohaib" → "MS", "Ali" → "AL", "" → "?" */
+function initialsOf(name?: string | null): string {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return "?"
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+}
+
+/** Profile photo when there is one (Google sign-in), otherwise initials. */
+function UserAvatar({ name, url, className }: { name?: string | null; url?: string | null; className: string }) {
+  const [broken, setBroken] = useState(false)
+  useEffect(() => setBroken(false), [url])
+  if (url && !broken) {
+    return (
+      <img
+        src={url}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+        className={`${className} object-cover`}
+      />
+    )
+  }
+  return (
+    <span className={`${className} flex items-center justify-center bg-[#EFF6FF] font-semibold text-[#3B82F6]`} aria-hidden="true">
+      {initialsOf(name)}
+    </span>
+  )
+}
+
+const NOTIFICATION_STYLE: Record<NotificationKind, { icon: typeof Bell; className: string }> = {
+  invitation: { icon: CalendarPlus, className: "bg-[#EEF2FF] text-[#4F46E5]" },
+  starting: { icon: Clock, className: "bg-[#FEF3C7] text-[#D97706]" },
+  live: { icon: Radio, className: "bg-[#DCFCE7] text-[#15803D]" },
+  cancelled: { icon: CalendarX, className: "bg-[#FEF2F2] text-[#DC2626]" },
+}
 
 export function DashboardLayout() {
   const location = useLocation()
@@ -17,13 +59,9 @@ export function DashboardLayout() {
   // Drawer state for phones. On lg: and up the sidebar is always visible and
   // this is ignored.
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
-  // There is no notifications backend yet, so this starts empty rather than
-  // shipping invented items. It previously carried three hard-coded entries,
-  // including a meeting called "CPEC Quarterly Review" that never existed,
-  // shown to every user as if it were their own.
-  const [notifications, setNotifications] = useState<
-    Array<{ id: number; text: string; time: string; read: boolean }>
-  >([])
+  // Built from the user's real meetings: invitations, meetings starting
+  // soon, meetings in progress and cancellations. See useNotifications.
+  const feed = useNotifications(user?.id)
 
   const bellRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
@@ -41,11 +79,7 @@ export function DashboardLayout() {
     return () => document.removeEventListener("mousedown", handleClickOutside)
   }, [])
 
-  const hasUnread = notifications.some(n => !n.read)
-
-  const markAllAsRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })))
-  }
+  const hasUnread = feed.unreadCount > 0
   
   const handleLogout = () => {
     logout()
@@ -110,15 +144,13 @@ export function DashboardLayout() {
           
           {/* User Profile Mini Section */}
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-full flex items-center justify-center text-sm font-medium bg-[#EFF6FF] text-[#3B82F6]">
-              {user?.name?.substring(0, 2).toUpperCase() || '??'}
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[14px] font-medium text-[#0F172A]">
+            <UserAvatar name={user?.name} url={user?.avatarUrl} className="h-10 w-10 shrink-0 rounded-full text-sm" />
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate text-[14px] font-medium text-[#0F172A]">
                 {user?.name || 'User'}
               </span>
-              <span className="text-[12px] text-[#3B82F6] bg-[#EFF6FF] px-2 py-0.5 rounded-full self-start font-medium mt-0.5">
-                {user ? 'Member' : ''}
+              <span className="truncate text-[12px] text-[#64748B]" title={user?.email}>
+                {user?.email || ''}
               </span>
             </div>
           </div>
@@ -182,14 +214,19 @@ export function DashboardLayout() {
               <div className="relative" ref={bellRef}>
                 <button 
                   onClick={() => {
+                    if (!showBellDropdown) feed.refresh()
                     setShowBellDropdown(!showBellDropdown)
                     setShowProfileDropdown(false)
                   }}
-                  className="relative p-1.5 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-full transition-colors focus:outline-none"
+                  aria-label={hasUnread ? `Notifications, ${feed.unreadCount} unread` : "Notifications"}
+                  aria-expanded={showBellDropdown}
+                  className="relative flex h-9 w-9 items-center justify-center text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
                 >
                   <Bell className="h-5 w-5" />
                   {hasUnread && (
-                    <span className="absolute top-1 right-1 h-2.5 w-2.5 bg-[#DC2626] rounded-full border-2 border-white animate-pulse" />
+                    <span className="absolute -top-0.5 -right-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-white bg-[#DC2626] px-1 text-[10px] font-bold leading-none text-white">
+                      {feed.unreadCount > 9 ? "9+" : feed.unreadCount}
+                    </span>
                   )}
                 </button>
 
@@ -200,33 +237,73 @@ export function DashboardLayout() {
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: 10 }}
                       transition={{ duration: 0.15 }}
-                      className="absolute right-0 mt-2 w-80 bg-white border border-[#E2E8F0] rounded-xl shadow-xl z-50 overflow-hidden py-1"
+                      className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-2rem))] bg-white border border-[#E2E8F0] rounded-xl shadow-xl z-50 overflow-hidden"
                     >
-                      <div className="px-4 py-2 border-b border-[#F1F5F9] flex items-center justify-between">
-                        <span className="text-[14px] font-semibold text-[#0F172A]">Notifications</span>
+                      <div className="px-4 py-3 border-b border-[#F1F5F9] flex items-center justify-between gap-2">
+                        <span className="text-[14px] font-semibold text-[#0F172A]">
+                          Notifications
+                          {hasUnread && <span className="ml-1.5 text-[12px] font-medium text-[#64748B]">({feed.unreadCount} new)</span>}
+                        </span>
                         {hasUnread && (
-                          <button 
-                            onClick={markAllAsRead}
+                          <button
+                            onClick={feed.markAllRead}
                             className="text-[12px] text-[#3B82F6] hover:underline font-medium"
                           >
                             Mark all as read
                           </button>
                         )}
                       </div>
-                      <div className="max-h-64 overflow-y-auto divide-y divide-[#F1F5F9]">
-                        {notifications.length === 0 ? (
-                          <p className="px-4 py-6 text-center text-[13px] text-[#94A3B8]">
-                            You have no notifications.
-                          </p>
+                      <div className="max-h-[22rem] overflow-y-auto divide-y divide-[#F1F5F9]">
+                        {!feed.loaded ? (
+                          <div className="flex justify-center py-8">
+                            <Loader2 className="h-5 w-5 animate-spin text-[#3B82F6]" />
+                          </div>
+                        ) : feed.notifications.length === 0 ? (
+                          <div className="px-4 py-8 text-center">
+                            <Bell className="mx-auto mb-2 h-6 w-6 text-[#CBD5E1]" />
+                            <p className="text-[13px] font-medium text-[#334155]">You're all caught up</p>
+                            <p className="mt-1 text-[12px] text-[#94A3B8]">
+                              {feed.error
+                                ? "Couldn't load notifications. Check your connection."
+                                : "Invitations and meeting reminders will appear here."}
+                            </p>
+                          </div>
                         ) : (
-                          notifications.map(n => (
-                            <div key={n.id} className={`px-4 py-2.5 hover:bg-[#F8FAFC] transition-colors ${!n.read ? 'bg-[#EFF6FF]/30' : ''}`}>
-                              <p className="text-[13px] text-[#334155] leading-normal">{n.text}</p>
-                              <span className="text-[11px] text-[#94A3B8] mt-1 block">{n.time}</span>
-                            </div>
-                          ))
+                          feed.notifications.map((n) => {
+                            const style = NOTIFICATION_STYLE[n.kind]
+                            const Icon = style.icon
+                            return (
+                              <button
+                                key={n.id}
+                                type="button"
+                                onClick={() => {
+                                  feed.markRead([n.id])
+                                  setShowBellDropdown(false)
+                                  navigate(n.href)
+                                }}
+                                className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-[#F8FAFC] ${!n.read ? 'bg-[#EFF6FF]/40' : ''}`}
+                              >
+                                <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${style.className}`}>
+                                  <Icon className="h-4 w-4" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className={`block text-[13px] leading-snug text-[#0F172A] break-words ${!n.read ? 'font-semibold' : ''}`}>{n.title}</span>
+                                  <span className="mt-0.5 block text-[12px] leading-snug text-[#64748B] break-words">{n.body}</span>
+                                  {!n.timeless && <span className="mt-1 block text-[11px] text-[#94A3B8]">{relativeTime(n.at)}</span>}
+                                </span>
+                                {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#3B82F6]" aria-label="Unread" />}
+                              </button>
+                            )
+                          })
                         )}
                       </div>
+                      <Link
+                        to="/dashboard/meetings"
+                        onClick={() => setShowBellDropdown(false)}
+                        className="block border-t border-[#F1F5F9] px-4 py-2.5 text-center text-[12px] font-medium text-[#3B82F6] hover:bg-[#F8FAFC]"
+                      >
+                        View all meetings
+                      </Link>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -239,9 +316,12 @@ export function DashboardLayout() {
                     setShowProfileDropdown(!showProfileDropdown)
                     setShowBellDropdown(false)
                   }}
-                  className="h-8 w-8 rounded-full bg-[#EFF6FF] text-[#3B82F6] flex items-center justify-center text-xs font-bold uppercase border-2 border-transparent hover:border-[#3B82F6]/30 transition-all cursor-pointer select-none focus:outline-none"
+                  aria-label="Account menu"
+                  aria-expanded={showProfileDropdown}
+                  title={user?.name}
+                  className="rounded-full border-2 border-transparent hover:border-[#3B82F6]/30 transition-all cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
                 >
-                  {user?.name?.substring(0, 2) || '??'}
+                  <UserAvatar name={user?.name} url={user?.avatarUrl} className="h-8 w-8 rounded-full text-xs" />
                 </button>
 
                 <AnimatePresence>
@@ -253,9 +333,12 @@ export function DashboardLayout() {
                       transition={{ duration: 0.15 }}
                       className="absolute right-0 mt-2 w-56 bg-white border border-[#E2E8F0] rounded-xl shadow-xl z-50 overflow-hidden py-1"
                     >
-                      <div className="px-4 py-3 border-b border-[#F1F5F9] bg-[#F8FAFC]/50">
-                        <p className="text-[13px] font-semibold text-[#0F172A] truncate">{user?.name || 'User'}</p>
-                        <p className="text-[11px] text-[#64748B] truncate mt-0.5">{user?.email || ''}</p>
+                      <div className="flex items-center gap-3 px-4 py-3 border-b border-[#F1F5F9] bg-[#F8FAFC]/50">
+                        <UserAvatar name={user?.name} url={user?.avatarUrl} className="h-9 w-9 shrink-0 rounded-full text-xs" />
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-[#0F172A] truncate">{user?.name || 'User'}</p>
+                          <p className="text-[11px] text-[#64748B] truncate mt-0.5">{user?.email || ''}</p>
+                        </div>
                       </div>
                       <div className="py-1">
                         <Link 

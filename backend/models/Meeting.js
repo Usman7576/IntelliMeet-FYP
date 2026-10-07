@@ -5,10 +5,14 @@
  * Persistent record of a meeting. Presence, tracks, and mute
  * state are NOT stored here — they live in the real-time layer.
  *
- * Lifecycle:  CREATED → ACTIVE → ENDED
- *  - CREATED: created by the host, nobody has joined yet
- *  - ACTIVE:  the host (or first participant) has joined
- *  - ENDED:   terminal; joins are refused
+ * Lifecycle:  CREATED | SCHEDULED → ACTIVE → ENDED
+ *              SCHEDULED → CANCELLED
+ *  - CREATED:   instant meeting, nobody has joined yet
+ *  - SCHEDULED: has a future start time, nobody has joined yet
+ *  - ACTIVE:    the host (or first participant) has joined
+ *  - ENDED:     terminal; joins are refused (also set when a scheduled
+ *               meeting's window passes without anyone joining)
+ *  - CANCELLED: terminal; the host called the scheduled meeting off
  * ============================================================
  */
 
@@ -25,9 +29,12 @@ const participantHistorySchema = new mongoose.Schema(
   { _id: false }
 );
 
+/** An invitation. Addressed by email so people without an account can be
+ * invited; userId is filled in when the address belongs to a registered user. */
 const inviteeSchema = new mongoose.Schema(
   {
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    email: { type: String, trim: true, lowercase: true, default: null },
     status: { type: String, enum: ['INVITED', 'ACCEPTED', 'DECLINED'], default: 'INVITED' },
     invitedAt: { type: Date, default: Date.now },
     respondedAt: { type: Date, default: null },
@@ -113,7 +120,7 @@ const meetingSchema = new mongoose.Schema(
     participants: [participantHistorySchema],
     /** Persisted invitations; references existing User documents. */
     invitees: [inviteeSchema],
-    /** Reminder schedule; delivery is performed by a separate notification worker. */
+    /** Reminder schedule; delivered by services/meetingScheduler.js. */
     reminders: { type: [reminderSchema], default: [] },
 
     recording: {
@@ -136,6 +143,8 @@ const meetingSchema = new mongoose.Schema(
 meetingSchema.index({ hostId: 1, createdAt: -1 });
 meetingSchema.index({ 'participants.userId': 1, createdAt: -1 });
 meetingSchema.index({ 'invitees.userId': 1, scheduledFor: 1 });
+meetingSchema.index({ 'invitees.email': 1, scheduledFor: 1 });
+meetingSchema.index({ status: 1, scheduledFor: 1 });
 
 /** True if the given user id is the host of this meeting */
 meetingSchema.methods.isHostUser = function (userId) {
@@ -147,8 +156,15 @@ meetingSchema.methods.isBanned = function (userId) {
   return (this.bannedUserIds || []).some((id) => String(id) === String(userId));
 };
 
-meetingSchema.methods.isInvitee = function (userId) {
-  return (this.invitees || []).some((invitee) => String(invitee.userId) === String(userId));
+/** True if `user` (a User document, or just an id) is on the invite list */
+meetingSchema.methods.isInvitee = function (user) {
+  const userId = String(user?._id || user);
+  const email = typeof user?.email === 'string' ? user.email.toLowerCase() : null;
+  return (this.invitees || []).some(
+    (invitee) =>
+      (invitee.userId && String(invitee.userId) === userId) ||
+      (email && invitee.email && invitee.email === email)
+  );
 };
 
 module.exports = mongoose.model('Meeting', meetingSchema);

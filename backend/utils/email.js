@@ -188,7 +188,25 @@ const sendPasswordResetEmail = async (to, resetUrl) => {
   await transporter.sendMail(mailOptions);
 };
 
+/** True when SMTP credentials are present, so mail can actually be sent. */
+const isEmailConfigured = () => !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+
+/**
+ * Send any message through the shared transporter. The From address is
+ * always the configured SMTP account; callers supply the rest.
+ */
+const sendMail = async ({ fromName = 'IntelliMeet', ...options }) => {
+  const transporter = await createTransporter();
+  await transporter.sendMail({
+    from: `"${fromName}" <${process.env.SMTP_USER}>`,
+    replyTo: process.env.SMTP_USER,
+    ...options,
+  });
+};
+
 module.exports = {
   sendOtpEmail,
-  sendPasswordResetEmail
+  sendPasswordResetEmail,
+  sendMail,
+  isEmailConfigured,
 };

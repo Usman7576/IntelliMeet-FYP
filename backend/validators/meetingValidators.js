@@ -8,42 +8,40 @@ const { body, query } = require('express-validator');
 const { validate } = require('./authValidators');
 const { SUPPORTED_CODES } = require('../config/languages');
 
-const createMeetingValidation = [
-  body('title')
-    .optional({ values: 'falsy' })
-    // isString() must come BEFORE trim(). Without it express-validator coerces:
-    // an object title became the literal string "[object Object]", and an array
-    // title reached the controller intact and crashed it on title.trim().
-    .isString()
-    .withMessage('Title must be text')
-    .trim()
-    .isLength({ min: 1, max: 100 })
-    .withMessage('Title must be between 1 and 100 characters'),
+const MAX_SCHEDULE_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
 
-  body('scheduledFor')
-    .optional({ values: 'falsy' })
-    .isISO8601()
-    .withMessage('scheduledFor must be an ISO-8601 date')
-    .custom((value) => new Date(value).getTime() > Date.now())
-    .withMessage('scheduledFor must be in the future')
-    .toDate(),
+/** An IANA zone name the runtime understands, e.g. Asia/Karachi */
+const isTimeZone = (value) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
 
+/** Shared rules for the schedule fields used by create and reschedule. */
+const scheduleFieldRules = () => [
   body('durationMinutes')
     .optional()
     .isInt({ min: 1, max: 1440 })
-    .withMessage('durationMinutes must be between 1 and 1440'),
+    .withMessage('durationMinutes must be between 1 and 1440')
+    .toInt(),
 
   body('joinWindowMinutes')
     .optional()
     .isInt({ min: 0, max: 1440 })
-    .withMessage('joinWindowMinutes must be between 0 and 1440'),
+    .withMessage('joinWindowMinutes must be between 0 and 1440')
+    .toInt(),
 
   body('timezone')
     .optional()
     .isString()
     .withMessage('timezone must be text')
     .trim()
-    .isLength({ min: 1, max: 64 }),
+    .isLength({ min: 1, max: 64 })
+    .custom(isTimeZone)
+    .withMessage('timezone must be a valid IANA time zone, e.g. Asia/Karachi'),
 
   body('inviteeIds')
     .optional()
@@ -54,6 +52,19 @@ const createMeetingValidation = [
     .optional()
     .isMongoId()
     .withMessage('inviteeIds must contain valid user ids'),
+
+  body('inviteeEmails')
+    .optional()
+    .isArray({ max: 100 })
+    .withMessage('inviteeEmails must be an array of at most 100 addresses'),
+
+  body('inviteeEmails.*')
+    .isString()
+    .withMessage('Each invitee must be an email address')
+    .trim()
+    .isEmail()
+    .withMessage('Each invitee must be a valid email address')
+    .isLength({ max: 254 }),
 
   body('reminders')
     .optional()
@@ -79,6 +90,34 @@ const createMeetingValidation = [
     .optional()
     .isIn(SUPPORTED_CODES)
     .withMessage('targetLanguage is not supported'),
+];
+
+const futureDate = (value) => {
+  const at = new Date(value).getTime();
+  return at > Date.now() && at < Date.now() + MAX_SCHEDULE_AHEAD_MS;
+};
+
+const createMeetingValidation = [
+  body('title')
+    .optional({ values: 'falsy' })
+    // isString() must come BEFORE trim(). Without it express-validator coerces:
+    // an object title became the literal string "[object Object]", and an array
+    // title reached the controller intact and crashed it on title.trim().
+    .isString()
+    .withMessage('Title must be text')
+    .trim()
+    .isLength({ min: 1, max: 100 })
+    .withMessage('Title must be between 1 and 100 characters'),
+
+  body('scheduledFor')
+    .optional({ values: 'falsy' })
+    .isISO8601()
+    .withMessage('scheduledFor must be an ISO-8601 date')
+    .custom(futureDate)
+    .withMessage('scheduledFor must be in the future and within a year')
+    .toDate(),
+
+  ...scheduleFieldRules(),
 
   validate,
 ];
@@ -98,15 +137,25 @@ const updateMeetingValidation = [
 ];
 
 const rescheduleMeetingValidation = [
-  body('scheduledFor').exists().withMessage('scheduledFor is required')
-    .isISO8601().withMessage('scheduledFor must be an ISO-8601 date').toDate(),
-  body('durationMinutes').optional().isInt({ min: 1, max: 1440 }),
-  body('joinWindowMinutes').optional().isInt({ min: 0, max: 1440 }),
-  body('timezone').optional().isString().trim().isLength({ min: 1, max: 64 }),
-  body('reminders').optional().isArray({ max: 5 }),
-  body('reminders.*.minutesBefore').if(body('reminders').exists())
-    .isInt({ min: 0, max: 10080 }),
-  body('reminders.*.channel').optional().isIn(['IN_APP', 'EMAIL']),
+  body('scheduledFor')
+    .exists({ values: 'falsy' })
+    .withMessage('scheduledFor is required')
+    .isISO8601()
+    .withMessage('scheduledFor must be an ISO-8601 date')
+    .custom(futureDate)
+    .withMessage('scheduledFor must be in the future and within a year')
+    .toDate(),
+
+  body('title')
+    .optional()
+    .isString()
+    .withMessage('Title must be text')
+    .trim()
+    .isLength({ min: 1, max: 100 })
+    .withMessage('Title must be between 1 and 100 characters'),
+
+  ...scheduleFieldRules(),
+
   validate,
 ];
 

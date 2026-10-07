@@ -60,22 +60,7 @@ export function AiTranslationPanel({
               AI Translation
             </span>
           </div>
-          <button
-            onClick={onToggle}
-            disabled={!available}
-            role="switch"
-            aria-checked={enabled}
-            aria-label="AI translation"
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-              enabled ? "bg-[var(--color-brand-blue)]" : "bg-[var(--color-surface-light)]"
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
-                enabled ? "translate-x-[22px]" : "translate-x-0.5"
-              }`}
-            />
-          </button>
+          <ToggleSwitch checked={enabled} onChange={onToggle} disabled={!available} label="AI translation" />
         </div>
 
         {!ready ? (
@@ -121,24 +106,27 @@ export function AiTranslationPanel({
           </label>
         </div>
 
-        <button
-          onClick={() => onVoiceToggle(!voiceEnabled)}
-          disabled={!available}
-          aria-pressed={voiceEnabled}
-          className="flex w-full items-center justify-between rounded-lg bg-[var(--color-surface-light)] px-2.5 py-2 text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-card)] disabled:opacity-40"
+        <div
+          className={`flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-light)] px-3 py-2.5 ${
+            available ? "" : "opacity-40"
+          }`}
         >
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--color-text-primary)]">
             {voiceEnabled ? (
-              <Volume2 className={`h-4 w-4 ${isSpeaking ? "text-[var(--color-brand-blue)]" : ""}`} />
+              <Volume2 className={`h-4 w-4 shrink-0 ${isSpeaking ? "animate-pulse text-[var(--color-brand-blue)]" : ""}`} />
             ) : (
-              <VolumeX className="h-4 w-4" />
+              <VolumeX className="h-4 w-4 shrink-0 text-[var(--color-text-secondary)]" />
             )}
-            Voice translation
+            <span className="truncate">Voice translation</span>
           </span>
-          <span className={voiceEnabled ? "text-[var(--color-brand-blue)]" : "text-[var(--color-text-secondary)]"}>
-            {voiceEnabled ? "ON" : "OFF"}
-          </span>
-        </button>
+          <ToggleSwitch
+            checked={voiceEnabled}
+            onChange={() => onVoiceToggle(!voiceEnabled)}
+            disabled={!available}
+            label="Voice translation"
+            size="sm"
+          />
+        </div>
 
         {/* Makes the routing visible: the listener should know WHY a voice
             sounds synthetic, and that others still hear the original. */}
@@ -232,6 +220,42 @@ export function AiTranslationPanel({
         <div ref={endRef} />
       </div>
     </div>
+  )
+}
+
+/**
+ * An accessible on/off switch. The knob is anchored to the left edge and
+ * travels exactly the track width minus its own, so it can never render
+ * outside the track (the old one overflowed the sidebar).
+ */
+function ToggleSwitch({
+  checked, onChange, disabled, label, size = "md",
+}: {
+  checked: boolean
+  onChange: () => void
+  disabled?: boolean
+  label: string
+  size?: "sm" | "md"
+}) {
+  const track = size === "sm" ? "h-5 w-9" : "h-6 w-11"
+  const knob = size === "sm" ? "h-4 w-4" : "h-5 w-5"
+  const travel = size === "sm" ? "translate-x-4" : "translate-x-5"
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onChange}
+      disabled={disabled}
+      className={`relative inline-flex shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand-blue)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-bg-primary)] disabled:cursor-not-allowed ${track} ${
+        checked ? "bg-[var(--color-brand-blue)]" : "bg-[#334155]"
+      }`}
+    >
+      <span
+        className={`block rounded-full bg-white shadow transition-transform duration-200 ${knob} ${checked ? travel : "translate-x-0"}`}
+      />
+    </button>
   )
 }
 

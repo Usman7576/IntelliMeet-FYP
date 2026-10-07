@@ -202,13 +202,13 @@ test('a scheduledFor that is not an ISO-8601 date is rejected', async () => {
 
 test('an ISO-8601 scheduledFor is stored and returned', async () => {
   const { token } = await h.makeUser();
-  const when = '2030-01-15T09:30:00.000Z';
+  const when = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
 
   const res = await create(token, { title: 'Kickoff', scheduledFor: when });
 
   assert.equal(res.status, 201);
   assert.equal(new Date(res.body.data.meeting.scheduledFor).toISOString(), when);
-  assert.equal(res.body.data.meeting.status, 'CREATED', 'scheduling does not start a meeting');
+  assert.equal(res.body.data.meeting.status, 'SCHEDULED', 'scheduling does not start a meeting');
 });
 
 // ============================================================

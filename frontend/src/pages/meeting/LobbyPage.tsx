@@ -11,6 +11,7 @@ import { saveJoinPrefs } from "@/lib/joinPrefs"
 import { LANGUAGES } from "@/lib/languages"
 import { useMediaDevices } from "@/hooks/useMediaDevices"
 import { useAudioLevel } from "@/hooks/useAudioLevel"
+import { formatDurationMinutes, formatLongDateTime, formatTime, joinState, relativeTime, useNow } from "@/lib/schedule"
 
 type LookupState =
   | { kind: "loading" }
@@ -50,6 +51,8 @@ export function LobbyPage() {
   const [targetLang, setTargetLang] = useState("zh")
   const [isJoining, setIsJoining] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
+  // Ticks so a scheduled meeting's Join button unlocks when its window opens.
+  const now = useNow(15_000)
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
@@ -80,8 +83,19 @@ export function LobbyPage() {
       .get(meetingId)
       .then(({ meeting }) => {
         if (cancelled) return
-        if (meeting.status === "ENDED") {
-          setLookup({ kind: "error", code: "MEETING_ENDED", message: "This meeting has ended." })
+        const state = joinState(meeting)
+        if (state.kind === "closed") {
+          const byReason = {
+            cancelled: {
+              code: "MEETING_CANCELLED",
+              message: meeting.cancelledReason
+                ? `The host cancelled this meeting. Reason: ${meeting.cancelledReason}`
+                : "The host cancelled this meeting.",
+            },
+            expired: { code: "MEETING_EXPIRED", message: "The time for this scheduled meeting has passed." },
+            ended: { code: "MEETING_ENDED", message: "This meeting has ended." },
+          }
+          setLookup({ kind: "error", ...byReason[state.reason] })
         } else {
           setLookup({ kind: "ready", meeting })
         }
@@ -94,6 +108,31 @@ export function LobbyPage() {
       cancelled = true
     }
   }, [meetingId])
+
+  // While a guest waits for a scheduled meeting to open, re-check it: the
+  // host may start early (ACTIVE lets everyone in) or cancel it.
+  const waitingForOpen = lookup.kind === "ready" && joinState(lookup.meeting).kind === "waiting"
+  useEffect(() => {
+    if (!waitingForOpen || !meetingId) return
+    const id = window.setInterval(() => {
+      meetingApi
+        .get(meetingId)
+        .then(({ meeting }) => {
+          const state = joinState(meeting)
+          if (state.kind === "closed") {
+            setLookup({
+              kind: "error",
+              code: state.reason === "cancelled" ? "MEETING_CANCELLED" : "MEETING_EXPIRED",
+              message: state.reason === "cancelled" ? "The host cancelled this meeting." : "The time for this scheduled meeting has passed.",
+            })
+          } else {
+            setLookup({ kind: "ready", meeting })
+          }
+        })
+        .catch(() => {})
+    }, 30_000)
+    return () => window.clearInterval(id)
+  }, [waitingForOpen, meetingId])
 
   useEffect(() => {
     if (lookup.kind !== "ready" || isJoining) return
@@ -169,6 +208,7 @@ export function LobbyPage() {
 
   const handleJoin = () => {
     if (lookup.kind !== "ready" || !meetingId || !user) return
+    if (joinState(lookup.meeting).kind !== "open") return
     setIsJoining(true)
 
     // Persist the toggles so a refresh inside the room keeps them. Without
@@ -208,6 +248,8 @@ export function LobbyPage() {
               <h1 className="text-xl font-bold font-display mb-2 break-words">
                 {lookup.code === "MEETING_NOT_FOUND" ? "Meeting not found" :
                  lookup.code === "MEETING_ENDED" ? "This meeting has ended" :
+                 lookup.code === "MEETING_CANCELLED" ? "Meeting cancelled" :
+                 lookup.code === "MEETING_EXPIRED" ? "This meeting is over" :
                  lookup.code === "PARTICIPANT_BANNED" ? "You can't join this meeting" :
                  lookup.code === "MEETING_LOCKED" ? "Meeting is locked" :
                  "Can't open this meeting"}
@@ -231,6 +273,9 @@ export function LobbyPage() {
 
   const meeting = lookup.meeting
   const hasVideo = !!(stream && stream.getVideoTracks().length > 0)
+  const join = joinState(meeting, now)
+  const waitingUntil = join.kind === "waiting" ? join.opensAt : null
+  const notStarted = meeting.status === "CREATED" || meeting.status === "SCHEDULED"
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 md:p-8 font-body text-[#0F172A] relative">
@@ -326,9 +371,22 @@ export function LobbyPage() {
               <p className="text-[13px] text-[#64748B] mt-1 font-medium break-words">
                 {meeting.isHost ? "You are the host" : `Hosted by ${meeting.host.name || "the organiser"}`} · <span className="font-mono text-[#3B82F6]">{meetingId}</span>
               </p>
-              {meeting.status === "CREATED" && !meeting.isHost && (
-                <p className="text-[12px] text-[#94A3B8] mt-1">The host hasn't started yet. You can join and wait.</p>
+              {meeting.scheduledFor && meeting.status !== "ACTIVE" && (
+                <p className="text-[13px] text-[#0F172A] mt-2">
+                  Scheduled for <span className="font-semibold">{formatLongDateTime(meeting.scheduledFor)}</span> ·{" "}
+                  {formatDurationMinutes(meeting.durationMinutes)}
+                </p>
               )}
+              {waitingUntil ? (
+                <div role="status" className="mt-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] p-3 text-[13px] text-[#3730A3]">
+                  This meeting opens at <span className="font-semibold">{formatTime(waitingUntil)}</span> ({relativeTime(waitingUntil, now)}).
+                  Keep this page open and you can join as soon as it does.
+                </div>
+              ) : meeting.isHost && notStarted && meeting.opensAt && now < new Date(meeting.opensAt).getTime() ? (
+                <p className="text-[12px] text-[#94A3B8] mt-1">You're the host, so you can start early. Guests can join once you're in.</p>
+              ) : notStarted && !meeting.isHost ? (
+                <p className="text-[12px] text-[#94A3B8] mt-1">The host hasn't started yet. You can join and wait.</p>
+              ) : null}
             </div>
 
             <div className="space-y-5">
@@ -440,13 +498,17 @@ export function LobbyPage() {
               size="lg"
               className="flex-1 bg-[#3B82F6] hover:bg-[#2563EB] text-white font-semibold rounded-xl h-11 shadow-md shadow-blue-500/10 active:scale-[0.98] transition-all"
               onClick={handleJoin}
-              disabled={isJoining || !user}
+              disabled={isJoining || !user || !!waitingUntil}
             >
               {isJoining ? (
                 <span className="flex items-center gap-2 justify-center">
                   <Loader2 className="h-4 w-4 animate-spin text-white" />
                   Joining…
                 </span>
+              ) : waitingUntil ? (
+                `Opens at ${formatTime(waitingUntil)}`
+              ) : meeting.isHost && notStarted ? (
+                "Start meeting"
               ) : (
                 "Join now"
               )}

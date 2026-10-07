@@ -71,6 +71,7 @@ export function App() {
           <Route path="/settings" element={<SettingsPage />} />
           
           <Route path="/meeting/create" element={<CreateMeetingPage />} />
+          <Route path="/meeting/:meetingId/edit" element={<CreateMeetingPage />} />
           <Route path="/join" element={<JoinMeetingPage />} />
 
           {/* /meeting/summary/:meetingId is intentionally NOT routed.
@@ -81,9 +82,9 @@ export function App() {
               Re-add the route when the page is wired to real data. */}
 
           <Route path="/dashboard/meetings" element={<MyMeetingsPage />} />
+          <Route path="/dashboard/schedule" element={<Navigate to="/meeting/create?type=scheduled" replace />} />
           {/* Areas that do not exist yet. `replace` keeps them out of history,
               otherwise the Back button bounces between here and /dashboard. */}
-          <Route path="/dashboard/schedule" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard/analytics" element={<Navigate to="/dashboard" replace />} />
         </Route>
       </Route>

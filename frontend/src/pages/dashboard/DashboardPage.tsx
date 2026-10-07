@@ -3,6 +3,9 @@ import { useNavigate } from "react-router-dom"
 import { useState, useEffect } from "react"
 import { meetingApi, describeApiError, type MeetingDto } from "@/lib/api"
 import { normalizeMeetingId } from "@/lib/meetingId"
+import {
+  formatDay, formatTime, formatTimeRange, isUpcoming, joinState, sortUpcoming, startsLabel, statusMeta, useNow,
+} from "@/lib/schedule"
 
 function formatDuration(m: MeetingDto): string {
   if (!m.startedAt || !m.endedAt) return "—"
@@ -19,6 +22,7 @@ function formatDate(iso: string | null): string {
 
 export function DashboardPage() {
   const navigate = useNavigate()
+  const now = useNow(30_000)
   const [joinId, setJoinId] = useState("")
   const [joinError, setJoinError] = useState("")
   const [isJoining, setIsJoining] = useState(false)
@@ -45,8 +49,8 @@ export function DashboardPage() {
     setIsJoining(true)
     try {
       const { meeting } = await meetingApi.get(normalized)
-      if (meeting.status === "ENDED") {
-        setJoinError("This meeting has ended.")
+      if (meeting.status === "ENDED" || meeting.status === "CANCELLED") {
+        setJoinError(meeting.status === "CANCELLED" ? "This meeting was cancelled by the host." : "This meeting has ended.")
         return
       }
       navigate(`/meet/${meeting.meetingId}`)
@@ -68,9 +72,11 @@ export function DashboardPage() {
     }
   }
 
-  const upcoming = meetings.filter((m) => m.status !== "ENDED")
-  const recent = meetings.filter((m) => m.status === "ENDED").slice(0, 5)
-  const hosted = meetings.filter((m) => m.isHost)
+  const upcoming = sortUpcoming(meetings.filter((m) => isUpcoming(m) && joinState(m, now).kind !== "closed"))
+  // Meetings that actually took place; a scheduled one nobody joined is not "recent".
+  const recent = meetings.filter((m) => m.status === "ENDED" && m.startedAt).slice(0, 5)
+  const hosted = meetings.filter((m) => m.isHost && m.status !== "CANCELLED")
+  const attended = meetings.filter((m) => !m.isHost && m.joined)
   const hoursConnected = meetings.reduce((sum, m) => {
     if (!m.startedAt || !m.endedAt) return sum
     return sum + (new Date(m.endedAt).getTime() - new Date(m.startedAt).getTime()) / 3_600_000
@@ -79,7 +85,7 @@ export function DashboardPage() {
 
   const stats = [
     { title: "Meetings Hosted", value: String(hosted.length), sub: "all time" },
-    { title: "Meetings Attended", value: String(meetings.length - hosted.length), sub: "all time" },
+    { title: "Meetings Attended", value: String(attended.length), sub: "all time" },
     { title: "Hours Connected", value: hoursConnected.toFixed(1), sub: "all time" },
     { title: "Participants Reached", value: String(participantsReached), sub: "in meetings you hosted" },
   ]
@@ -105,7 +111,7 @@ export function DashboardPage() {
             </Button>
             <Button
               variant="ghost"
-              onClick={() => navigate("/meeting/create")}
+              onClick={() => navigate("/meeting/create?type=scheduled")}
               className="h-[40px] sm:h-[36px] px-3 text-[14px] text-[#3B82F6]"
             >
               Schedule
@@ -188,21 +194,36 @@ export function DashboardPage() {
                     >
                       {meeting.meetingId}
                     </button>
-                    <span>{meeting.scheduledFor ? `Scheduled ${formatDate(meeting.scheduledFor)}` : `Created ${formatDate(meeting.createdAt)}`}</span>
+                    <span>{meeting.scheduledFor ? `${formatDay(meeting.scheduledFor)} · ${formatTimeRange(meeting)}` : `Created ${formatDate(meeting.createdAt)}`}</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full ${meeting.status === "ACTIVE" ? "bg-[#FEF3C7] text-[#D97706]" : "bg-[#EFF6FF] text-[#3B82F6]"}`}>
-                      {meeting.status === "ACTIVE" ? "In progress" : "Not started"}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full ${statusMeta(meeting, now).className}`}>
+                      {statusMeta(meeting, now).label}
                     </span>
                     {meeting.isHost && <span className="text-[10px] bg-[#F1F5F9] text-[#475569] px-2 py-0.5 rounded-full">Host</span>}
+                    {startsLabel(meeting, now) && (
+                      <span className="text-[11px] font-medium text-[#4F46E5]">{startsLabel(meeting, now)}</span>
+                    )}
                   </div>
                 </div>
-                <Button
-                  onClick={() => navigate(`/meet/${meeting.meetingId}`)}
-                  className="bg-[#3B82F6] text-white hover:bg-[#2563EB] h-10 sm:h-9 px-4 text-xs font-semibold rounded-lg border-0 shrink-0"
-                >
-                  {meeting.status === "ACTIVE" ? "Rejoin" : meeting.isHost ? "Start" : "Join"}
-                </Button>
+                {(() => {
+                  const join = joinState(meeting, now)
+                  if (join.kind === "waiting") {
+                    return (
+                      <Button disabled className="bg-[#E2E8F0] text-[#64748B] h-10 sm:h-9 px-3 text-xs font-semibold rounded-lg border-0 shrink-0">
+                        Opens {formatTime(join.opensAt)}
+                      </Button>
+                    )
+                  }
+                  return (
+                    <Button
+                      onClick={() => navigate(`/meet/${meeting.meetingId}`)}
+                      className="bg-[#3B82F6] text-white hover:bg-[#2563EB] h-10 sm:h-9 px-4 text-xs font-semibold rounded-lg border-0 shrink-0"
+                    >
+                      {meeting.status === "ACTIVE" ? "Rejoin" : meeting.isHost ? "Start" : "Join"}
+                    </Button>
+                  )
+                })()}
               </div>
             ))}
           </div>

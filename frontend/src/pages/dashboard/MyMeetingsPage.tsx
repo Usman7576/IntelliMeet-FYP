@@ -1,87 +1,312 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { Card, CardContent } from "@/components/ui/Card"
 import { Button } from "@/components/ui/Button"
-import { Video, Calendar, Clock, Users, Search, Loader2 } from "lucide-react"
+import {
+  Video, Calendar, Clock, Users, Search, Loader2, Pencil, XCircle, Link2, CalendarPlus, Lock, CalendarClock,
+} from "lucide-react"
 import { Input } from "@/components/ui/Input"
-import { meetingApi, describeApiError, type MeetingDto, type MeetingStatusDto } from "@/lib/api"
+import { meetingApi, describeApiError, type MeetingDto } from "@/lib/api"
+import { meetingLink } from "@/lib/meetingId"
+import { useToastStore } from "@/store/useToastStore"
+import {
+  canManage, formatDay, formatDurationMinutes, formatTime, formatTimeRange, googleCalendarUrl, isUpcoming, joinState,
+  sortPast, sortUpcoming, startsLabel, statusMeta, useNow,
+} from "@/lib/schedule"
 
-const statusStyles: Record<MeetingStatusDto, { bg: string; text: string; label: string }> = {
-  CREATED: { bg: "bg-[#EFF6FF]", text: "text-[#3B82F6]", label: "Not started" },
-  ACTIVE: { bg: "bg-[#FEF3C7]", text: "text-[#D97706]", label: "In progress" },
-  ENDED: { bg: "bg-[#F0FDF4]", text: "text-[#16A34A]", label: "Ended" },
-}
-
-function formatDuration(m: MeetingDto): string {
-  if (!m.startedAt || !m.endedAt) return "—"
+function formatActualDuration(m: MeetingDto): string | null {
+  if (!m.startedAt || !m.endedAt) return null
   const secs = Math.max(0, (new Date(m.endedAt).getTime() - new Date(m.startedAt).getTime()) / 1000)
   const h = Math.floor(secs / 3600)
   const min = Math.round((secs % 3600) / 60)
   return h ? `${h}h ${min}m` : `${min}m`
 }
 
-export function MyMeetingsPage() {
+/** Section heading for an upcoming meeting: live, unscheduled, or its day. */
+function groupLabel(m: MeetingDto, now: number): string {
+  if (m.status === "ACTIVE") return "Happening now"
+  if (!m.scheduledFor) return "Ready to start"
+  const day = new Date(m.scheduledFor)
+  const today = new Date(now)
+  const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diffDays = Math.round((startOf(day) - startOf(today)) / 86_400_000)
+  if (diffDays <= 0) return "Today"
+  if (diffDays === 1) return "Tomorrow"
+  return day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })
+}
+
+function MeetingCard({
+  meeting,
+  now,
+  onCancelled,
+}: {
+  meeting: MeetingDto
+  now: number
+  onCancelled: (m: MeetingDto) => void
+}) {
   const navigate = useNavigate()
+  const addToast = useToastStore((s) => s.addToast)
+  const [confirming, setConfirming] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+
+  const status = statusMeta(meeting, now)
+  const join = joinState(meeting, now)
+  const upcoming = isUpcoming(meeting)
+  const when = meeting.scheduledFor || meeting.startedAt || meeting.createdAt
+  const starts = startsLabel(meeting, now)
+  const calendarUrl = upcoming ? googleCalendarUrl(meeting) : null
+  const actual = formatActualDuration(meeting)
+
+  const copyLink = () =>
+    navigator.clipboard
+      .writeText(meetingLink(meeting.meetingId))
+      .then(() => addToast({ message: "Invite link copied", variant: "success" }))
+      .catch(() => addToast({ message: "Couldn't copy the link.", variant: "error" }))
+
+  const cancel = async () => {
+    setCancelling(true)
+    try {
+      const { meeting: updated } = await meetingApi.cancel(meeting.meetingId)
+      onCancelled({ ...meeting, ...updated })
+      addToast({
+        message: meeting.inviteeCount ? "Meeting cancelled. Guests are being notified." : "Meeting cancelled.",
+        variant: "success",
+      })
+    } catch (err) {
+      addToast({ message: describeApiError(err), variant: "error" })
+    } finally {
+      setCancelling(false)
+      setConfirming(false)
+    }
+  }
+
+  return (
+    <Card className="hover:shadow-md transition-shadow border-[#E2E8F0] bg-white">
+      <CardContent className="p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
+              <h3 className="text-[15px] font-semibold text-[#0F172A] truncate max-w-full">{meeting.title}</h3>
+              <span className={`shrink-0 text-[11px] font-medium px-2.5 py-0.5 rounded-full ${status.className}`}>{status.label}</span>
+              {meeting.inviteOnly && (
+                <span className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[#64748B]" title="Only invited people can join">
+                  <Lock className="h-3 w-3" /> Invite-only
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-5 gap-y-1.5 text-[13px] text-[#64748B]">
+              <span className="flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 shrink-0" />
+                {formatDay(when)}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                {meeting.scheduledFor ? formatTimeRange(meeting) : formatTime(when)}
+                {meeting.scheduledFor && upcoming && ` · ${formatDurationMinutes(meeting.durationMinutes)}`}
+                {!upcoming && actual && ` · ${actual}`}
+              </span>
+              {upcoming && meeting.inviteeCount > 0 ? (
+                <span className="flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 shrink-0" />
+                  {meeting.inviteeCount} invited
+                </span>
+              ) : meeting.participantCount > 0 ? (
+                <span className="flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 shrink-0" />
+                  {meeting.participantCount} {meeting.participantCount === 1 ? "participant" : "participants"}
+                </span>
+              ) : null}
+              {starts && <span className="font-medium text-[#4F46E5]">{starts}</span>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              <span className="text-[12px] text-[#94A3B8]">Host: {meeting.isHost ? "You" : meeting.host.name || "—"}</span>
+              <span className="text-[#E2E8F0]">·</span>
+              <button
+                type="button"
+                className="max-w-full truncate text-[11px] font-mono bg-[#F8FAFC] text-[#3B82F6] font-semibold border border-[#E2E8F0] px-2 py-0.5 rounded cursor-pointer hover:bg-[#EFF6FF] transition-colors"
+                title="Copy invite link"
+                onClick={copyLink}
+              >
+                {meeting.meetingId}
+              </button>
+              {meeting.status === "CANCELLED" && meeting.cancelledReason && (
+                <span className="text-[12px] text-[#94A3B8] break-words">Reason: {meeting.cancelledReason}</span>
+              )}
+            </div>
+          </div>
+
+          {upcoming && (
+            <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0 w-full sm:w-auto">
+              {confirming ? (
+                <div className="flex flex-col sm:items-end gap-2" role="group" aria-label="Confirm cancellation">
+                  <p className="text-[13px] text-[#0F172A]">
+                    Cancel this meeting?{meeting.inviteeCount ? " Guests will be emailed." : ""}
+                  </p>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={cancelling} className="h-10 sm:h-8 flex-1 sm:flex-none text-[#64748B]">
+                      Keep it
+                    </Button>
+                    <Button size="sm" onClick={cancel} isLoading={cancelling} className="h-10 sm:h-8 flex-1 sm:flex-none bg-[#DC2626] text-white hover:bg-[#B91C1C] border-0">
+                      Cancel meeting
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {join.kind === "open" ? (
+                    <Button
+                      onClick={() => navigate(`/meet/${meeting.meetingId}`)}
+                      size="sm"
+                      className={`${meeting.status === "ACTIVE" ? "bg-[#D97706] hover:bg-[#B45309]" : "bg-[#3B82F6] hover:bg-[#2563EB]"} text-white border-0 w-full sm:w-auto h-10 sm:h-8`}
+                    >
+                      {meeting.status === "ACTIVE"
+                        ? "Rejoin"
+                        : meeting.isHost
+                          ? meeting.opensAt && now < new Date(meeting.opensAt).getTime() ? "Start early" : "Start"
+                          : "Join"}
+                    </Button>
+                  ) : join.kind === "waiting" ? (
+                    <Button disabled size="sm" className="bg-[#E2E8F0] text-[#64748B] border-0 w-full sm:w-auto h-10 sm:h-8">
+                      Opens at {formatTime(join.opensAt)}
+                    </Button>
+                  ) : null}
+                  <div className="flex items-center justify-end gap-1">
+                    <button type="button" onClick={copyLink} title="Copy invite link" aria-label="Copy invite link" className="rounded-md p-2 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]">
+                      <Link2 className="h-4 w-4" />
+                    </button>
+                    {calendarUrl && (
+                      <a href={calendarUrl} target="_blank" rel="noopener noreferrer" title="Add to Google Calendar" aria-label="Add to Google Calendar" className="rounded-md p-2 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]">
+                        <CalendarPlus className="h-4 w-4" />
+                      </a>
+                    )}
+                    {canManage(meeting) && (
+                      <>
+                        <Link
+                          to={`/meeting/${meeting.meetingId}/edit`}
+                          title={meeting.scheduledFor ? "Edit or reschedule" : "Schedule for later"}
+                          aria-label={meeting.scheduledFor ? "Edit or reschedule" : "Schedule for later"}
+                          className="rounded-md p-2 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                        >
+                          {meeting.scheduledFor ? <Pencil className="h-4 w-4" /> : <CalendarClock className="h-4 w-4" />}
+                        </Link>
+                        <button type="button" onClick={() => setConfirming(true)} title="Cancel meeting" aria-label="Cancel meeting" className="rounded-md p-2 text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#DC2626]">
+                          <XCircle className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function MyMeetingsPage() {
+  const now = useNow(30_000)
   const [activeTab, setActiveTab] = useState<"upcoming" | "past">("upcoming")
   const [search, setSearch] = useState("")
   const [meetings, setMeetings] = useState<MeetingDto[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState("")
 
-  useEffect(() => {
-    let cancelled = false
-    meetingApi
-      .list()
-      .then(({ meetings }) => { if (!cancelled) setMeetings(meetings) })
-      .catch((err) => { if (!cancelled) setError(describeApiError(err)) })
-      .finally(() => { if (!cancelled) setIsLoading(false) })
-    return () => { cancelled = true }
+  const load = useCallback(async (signal?: { cancelled: boolean }) => {
+    try {
+      const { meetings } = await meetingApi.list()
+      if (!signal?.cancelled) {
+        setMeetings(meetings)
+        setError("")
+      }
+    } catch (err) {
+      if (!signal?.cancelled) setError(describeApiError(err))
+    } finally {
+      if (!signal?.cancelled) setIsLoading(false)
+    }
   }, [])
 
-  const upcomingMeetings = meetings.filter((m) => m.status !== "ENDED")
-  const pastMeetings = meetings.filter((m) => m.status === "ENDED")
+  // Load now, and again whenever the tab regains focus, so statuses
+  // (started, expired, cancelled by the host) stay current.
+  useEffect(() => {
+    const signal = { cancelled: false }
+    load(signal)
+    const onFocus = () => load(signal)
+    window.addEventListener("focus", onFocus)
+    return () => {
+      signal.cancelled = true
+      window.removeEventListener("focus", onFocus)
+    }
+  }, [load])
+
+  const replaceMeeting = (updated: MeetingDto) =>
+    setMeetings((list) => list.map((m) => (m.meetingId === updated.meetingId ? updated : m)))
+
+  // A scheduled meeting whose window passed is shown as past right away,
+  // even before the server's next sweep marks it ENDED.
+  const isLive = (m: MeetingDto) => isUpcoming(m) && joinState(m, now).kind !== "closed"
+  const upcomingMeetings = sortUpcoming(meetings.filter(isLive))
+  const pastMeetings = sortPast(meetings.filter((m) => !isLive(m)))
 
   const list = activeTab === "upcoming" ? upcomingMeetings : pastMeetings
-  const filtered = list.filter((m) =>
-    m.title.toLowerCase().includes(search.toLowerCase()) || m.meetingId.includes(search.toLowerCase())
-  )
+  const q = search.trim().toLowerCase()
+  const filtered = q ? list.filter((m) => m.title.toLowerCase().includes(q) || m.meetingId.includes(q)) : list
+
+  const groups: { label: string; items: MeetingDto[] }[] = []
+  if (activeTab === "upcoming") {
+    for (const m of filtered) {
+      const label = groupLabel(m, now)
+      const group = groups.find((g) => g.label === label)
+      if (group) group.items.push(m)
+      else groups.push({ label, items: [m] })
+    }
+  } else {
+    groups.push({ label: "", items: filtered })
+  }
 
   return (
     <div className="w-full max-w-5xl mx-auto p-4 sm:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-[#0F172A]">My Meetings</h1>
-          <p className="text-[#64748B] text-sm mt-1">Meetings you host or have joined.</p>
+          <p className="text-[#64748B] text-sm mt-1">Meetings you host, joined, or were invited to.</p>
         </div>
-        <Button asChild className="bg-[#3B82F6] text-white hover:bg-[#2563EB] border-0 w-full sm:w-auto shrink-0">
-          <Link to="/meeting/create">
-            <Video className="h-4 w-4 mr-2" />
-            New Meeting
-          </Link>
-        </Button>
+        <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+          <Button asChild variant="ghost" className="border border-[#E2E8F0] text-[#3B82F6] w-full sm:w-auto">
+            <Link to="/meeting/create?type=scheduled">
+              <CalendarClock className="h-4 w-4 mr-2" />
+              Schedule
+            </Link>
+          </Button>
+          <Button asChild className="bg-[#3B82F6] text-white hover:bg-[#2563EB] border-0 w-full sm:w-auto">
+            <Link to="/meeting/create">
+              <Video className="h-4 w-4 mr-2" />
+              New Meeting
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-6 border-b border-[#E2E8F0]">
-        <button
-          onClick={() => setActiveTab("upcoming")}
-          className={`pt-2 sm:pt-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === "upcoming" ? "border-[#3B82F6] text-[#3B82F6]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"
-          }`}
-        >
-          Upcoming ({upcomingMeetings.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("past")}
-          className={`pt-2 sm:pt-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === "past" ? "border-[#3B82F6] text-[#3B82F6]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"
-          }`}
-        >
-          Past ({pastMeetings.length})
-        </button>
+      <div className="flex items-center gap-6 border-b border-[#E2E8F0]" role="tablist">
+        {(["upcoming", "past"] as const).map((tab) => (
+          <button
+            key={tab}
+            role="tab"
+            aria-selected={activeTab === tab}
+            onClick={() => setActiveTab(tab)}
+            className={`pt-2 sm:pt-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === tab ? "border-[#3B82F6] text-[#3B82F6]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"
+            }`}
+          >
+            {tab === "upcoming" ? `Upcoming (${upcomingMeetings.length})` : `Past (${pastMeetings.length})`}
+          </button>
+        ))}
       </div>
 
-      {/* Search */}
       <div className="max-w-sm">
         <Input
           placeholder="Search by title or code..."
@@ -95,8 +320,7 @@ export function MyMeetingsPage() {
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-[14px] text-red-600">{error}</div>
       )}
 
-      {/* Meeting List */}
-      <div className="space-y-3">
+      <div className="space-y-6">
         {isLoading ? (
           <Card>
             <CardContent className="p-8 sm:p-12 text-center">
@@ -106,77 +330,32 @@ export function MyMeetingsPage() {
         ) : filtered.length === 0 ? (
           <Card>
             <CardContent className="p-8 sm:p-12 text-center">
-              <Video className="h-10 w-10 text-[#94A3B8] mx-auto mb-3" />
+              <CalendarClock className="h-10 w-10 text-[#94A3B8] mx-auto mb-3" />
               <p className="text-[#64748B] text-sm">
-                {search ? "No meetings match your search." : activeTab === "upcoming" ? "No upcoming meetings. Create one to get started." : "No past meetings yet."}
+                {search
+                  ? "No meetings match your search."
+                  : activeTab === "upcoming"
+                    ? "No upcoming meetings. Schedule one or start an instant meeting."
+                    : "No past meetings yet."}
               </p>
+              {!search && activeTab === "upcoming" && (
+                <Button asChild size="sm" className="mt-4 bg-[#3B82F6] text-white hover:bg-[#2563EB] border-0">
+                  <Link to="/meeting/create?type=scheduled">Schedule a meeting</Link>
+                </Button>
+              )}
             </CardContent>
           </Card>
         ) : (
-          filtered.map((meeting) => {
-            const status = statusStyles[meeting.status]
-            const when = meeting.scheduledFor || meeting.startedAt || meeting.createdAt
-            return (
-              <Card key={meeting.meetingId} className="hover:shadow-md transition-shadow border-[#E2E8F0] bg-white">
-                <CardContent className="p-4 sm:p-5">
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                    {/* Left: Info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
-                        <h3 className="text-[15px] font-semibold text-[#0F172A] truncate max-w-full">{meeting.title}</h3>
-                        <span className={`shrink-0 text-[11px] font-medium px-2.5 py-0.5 rounded-full ${status.bg} ${status.text}`}>
-                          {status.label}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-5 gap-y-1.5 text-[13px] text-[#64748B]">
-                        <span className="flex items-center gap-1.5">
-                          <Calendar className="h-3.5 w-3.5 shrink-0" />
-                          {new Date(when).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <Clock className="h-3.5 w-3.5 shrink-0" />
-                          {new Date(when).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}
-                          {meeting.status === "ENDED" && ` · ${formatDuration(meeting)}`}
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <Users className="h-3.5 w-3.5 shrink-0" />
-                          {meeting.participantCount} {meeting.participantCount === 1 ? "participant" : "participants"}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 mt-2">
-                        <span className="text-[12px] text-[#94A3B8]">Host: {meeting.isHost ? "You" : meeting.host.name || "—"}</span>
-                        <span className="text-[#E2E8F0]">·</span>
-                        <button
-                          type="button"
-                          className="max-w-full truncate text-[11px] font-mono bg-[#F8FAFC] text-[#3B82F6] font-semibold border border-[#E2E8F0] px-2 py-0.5 rounded cursor-pointer hover:bg-[#EFF6FF] transition-colors"
-                          title="Click to copy code"
-                          onClick={() => navigator.clipboard.writeText(meeting.meetingId).catch(() => {})}
-                        >
-                          {meeting.meetingId}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Right: Actions */}
-                    <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-                      {meeting.status === "CREATED" && (
-                        <Button onClick={() => navigate(`/meet/${meeting.meetingId}`)} className="bg-[#3B82F6] text-white hover:bg-[#2563EB] border-0 w-full sm:w-auto h-10 sm:h-8" size="sm">
-                          {meeting.isHost ? "Start" : "Join"}
-                        </Button>
-                      )}
-                      {meeting.status === "ACTIVE" && (
-                        <Button onClick={() => navigate(`/meet/${meeting.meetingId}`)} className="bg-[#D97706] text-white hover:bg-[#B45309] border-0 w-full sm:w-auto h-10 sm:h-8" size="sm">
-                          Rejoin
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })
+          groups.map((group) => (
+            <section key={group.label || "all"} className="space-y-3">
+              {group.label && (
+                <h2 className="text-[13px] font-semibold uppercase tracking-wider text-[#64748B] px-1">{group.label}</h2>
+              )}
+              {group.items.map((meeting) => (
+                <MeetingCard key={meeting.meetingId} meeting={meeting} now={now} onCancelled={replaceMeeting} />
+              ))}
+            </section>
+          ))
         )}
       </div>
     </div>

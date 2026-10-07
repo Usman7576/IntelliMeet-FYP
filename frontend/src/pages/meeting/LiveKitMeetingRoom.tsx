@@ -15,7 +15,7 @@ import { Track, RoomEvent, type RemoteParticipant } from "livekit-client"
 import {
   Mic, MicOff, Video, VideoOff, MonitorUp, MessageSquare, Users, PhoneOff,
   Copy, XCircle, AlertTriangle, Send, Crown, Volume2, Loader2, MoreVertical, UserX,
-  WifiOff, Settings, Languages,
+  WifiOff, Settings, Languages, X,
 } from "lucide-react"
 import { Logo } from "@/components/common/Logo"
 import { ParticipantTile } from "@/components/meeting/ParticipantTile"
@@ -452,8 +452,48 @@ function MeetingStage({
     return [...local, ...remote]
   }, [cameraTracks])
 
+  const togglePanel = (panel: "chat" | "participants" | "ai") => setSidebar(sidebar === panel ? null : panel)
+
+  // Rendered in one of two places in the control bar depending on width.
+  const panelButtons = (
+    <>
+      <ControlButton
+        active
+        highlighted={sidebar === "chat"}
+        onClick={() => togglePanel("chat")}
+        label={sidebar === "chat" ? "Hide chat" : "Show chat"}
+        caption="Chat"
+        badge={unread || undefined}
+      >
+        <MessageSquare className="h-5 w-5" />
+      </ControlButton>
+      <ControlButton
+        active
+        highlighted={sidebar === "participants"}
+        onClick={() => togglePanel("participants")}
+        label={sidebar === "participants" ? "Hide participants" : "Show participants"}
+        caption="People"
+        count={participants.length}
+      >
+        <Users className="h-5 w-5" />
+      </ControlButton>
+      <ControlButton
+        active
+        highlighted={sidebar === "ai"}
+        onClick={() => togglePanel("ai")}
+        label={ai.enabled ? "AI translation is on" : "AI translation"}
+        caption="Translate"
+        dot={ai.enabled}
+      >
+        <Languages className="h-5 w-5" />
+      </ControlButton>
+    </>
+  )
+
   return (
-    <div className="flex h-screen flex-col bg-[var(--color-bg-primary)] font-body">
+    // h-dvh + overflow-hidden: the room is exactly one screen. Nothing inside
+    // may push the page into scrolling, which used to clip the control bar.
+    <div className="flex h-dvh flex-col overflow-hidden bg-[var(--color-bg-primary)] font-body">
       {/* ── Top bar ── */}
       {/* Three groups on one row. At 375px they used to collide, with the
           timer printed straight over the meeting code, so the least important
@@ -547,20 +587,35 @@ function MeetingStage({
             toggles between the two. From sm: up it is the side column again. */}
         {sidebar && (
           <aside className="absolute inset-0 z-30 flex w-full flex-col border-l border-[var(--color-border-default)] bg-[var(--color-bg-primary)] sm:static sm:z-auto sm:w-80 sm:shrink-0">
-            <div className="flex border-b border-[var(--color-border-default)]">
-              {(["chat", "participants", "ai"] as const).map((tab) => (
+            <div className="flex items-stretch border-b border-[var(--color-border-default)]" role="tablist">
+              {([
+                ["chat", "Chat", MessageSquare],
+                ["participants", `People (${participants.length})`, Users],
+                ["ai", "Translate", Languages],
+              ] as const).map(([tab, label, Icon]) => (
                 <button
                   key={tab}
+                  role="tab"
+                  aria-selected={sidebar === tab}
                   onClick={() => setSidebar(tab)}
-                  className={`flex-1 py-3 text-[13px] font-medium capitalize transition-colors ${
+                  className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-1 py-3 text-[13px] font-medium transition-colors ${
                     sidebar === tab
-                      ? "border-b-2 border-[var(--color-brand-blue)] text-[var(--color-brand-blue)]"
-                      : "text-[var(--color-text-secondary)] hover:text-white"
+                      ? "border-[var(--color-brand-blue)] text-white"
+                      : "border-transparent text-[var(--color-text-secondary)] hover:text-white"
                   }`}
                 >
-                  {tab === "participants" ? `People (${participants.length})` : tab === "ai" ? "AI" : "Chat"}
+                  <Icon className={`h-4 w-4 shrink-0 ${sidebar === tab ? "text-[var(--color-brand-blue)]" : ""}`} />
+                  <span className="truncate">{label}</span>
                 </button>
               ))}
+              <button
+                onClick={() => setSidebar(null)}
+                aria-label="Close panel"
+                title="Close panel"
+                className="my-1.5 mr-1.5 flex w-9 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-light)] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
             {sidebar === "chat" ? (
@@ -712,65 +767,60 @@ function MeetingStage({
         )}
       </div>
 
-      {/* ── Control bar ── */}
-      {/* Tighter buttons and gaps on a phone so the whole bar, including Leave,
-          fits 375px without clipping. */}
-      <footer className="flex h-16 shrink-0 items-center justify-center gap-1.5 border-t border-[var(--color-border-default)] px-2 sm:h-20 sm:gap-3 sm:px-0">
-        <ControlButton active={isMicrophoneEnabled} onClick={toggleMic} label={isMicrophoneEnabled ? "Mute microphone" : "Unmute microphone"}>
-          {isMicrophoneEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
-        </ControlButton>
-        <ControlButton active={isCameraEnabled} onClick={toggleCamera} label={isCameraEnabled ? "Turn camera off" : "Turn camera on"}>
-          {isCameraEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-        </ControlButton>
-        <ControlButton
-          active
-          highlighted={isScreenShareEnabled}
-          onClick={toggleShare}
-          label={isScreenShareEnabled ? "Stop presenting" : "Present your screen"}
-          disabled={!isScreenShareEnabled && !!activeShare}
-        >
-          <MonitorUp className="h-5 w-5" />
-        </ControlButton>
+      {/* ── Control bar ──
+          Desktop: media controls + Leave in the centre, panel toggles on the
+          right (the layout people know from Meet and Zoom). Below lg the two
+          groups share one centred row, and captions hide below sm so all
+          eight buttons fit a 375px phone. */}
+      <footer className="flex shrink-0 items-center justify-center gap-1 border-t border-[var(--color-border-default)] bg-[var(--color-bg-secondary)] px-2 py-2 sm:gap-2 sm:px-4 sm:py-3 lg:grid lg:grid-cols-[1fr_auto_1fr]">
+        <div className="hidden lg:block" />
 
-        <div className="mx-0.5 hidden h-8 w-px bg-[var(--color-border-default)] sm:mx-2 sm:block" />
+        <div className="flex items-start gap-1 sm:gap-2">
+          <ControlButton
+            active={isMicrophoneEnabled}
+            onClick={toggleMic}
+            label={isMicrophoneEnabled ? "Mute microphone" : "Unmute microphone"}
+            caption={isMicrophoneEnabled ? "Mute" : "Unmute"}
+          >
+            {isMicrophoneEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+          </ControlButton>
+          <ControlButton
+            active={isCameraEnabled}
+            onClick={toggleCamera}
+            label={isCameraEnabled ? "Turn camera off" : "Turn camera on"}
+            caption={isCameraEnabled ? "Stop video" : "Start video"}
+          >
+            {isCameraEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+          </ControlButton>
+          <ControlButton
+            active
+            highlighted={isScreenShareEnabled}
+            onClick={toggleShare}
+            label={isScreenShareEnabled ? "Stop presenting" : activeShare ? "Someone else is presenting" : "Present your screen"}
+            caption={isScreenShareEnabled ? "Stop share" : "Share"}
+            disabled={!isScreenShareEnabled && !!activeShare}
+          >
+            <MonitorUp className="h-5 w-5" />
+          </ControlButton>
+          <ControlButton active highlighted={showSettings} onClick={() => setShowSettings(true)} label="Audio and video settings" caption="Settings">
+            <Settings className="h-5 w-5" />
+          </ControlButton>
 
-        <ControlButton
-          active
-          highlighted={sidebar === "chat"}
-          onClick={() => setSidebar(sidebar === "chat" ? null : "chat")}
-          label="Toggle chat"
-          badge={unread || undefined}
-        >
-          <MessageSquare className="h-5 w-5" />
-        </ControlButton>
-        <ControlButton
-          active
-          highlighted={sidebar === "participants"}
-          onClick={() => setSidebar(sidebar === "participants" ? null : "participants")}
-          label="Toggle participant list"
-        >
-          <Users className="h-5 w-5" />
-        </ControlButton>
-        <ControlButton
-          active
-          highlighted={sidebar === "ai"}
-          onClick={() => setSidebar(sidebar === "ai" ? null : "ai")}
-          label={ai.enabled ? "AI translation (on)" : "AI translation"}
-        >
-          <Languages className={`h-5 w-5 ${ai.enabled ? "text-[var(--color-brand-blue)]" : ""}`} />
-        </ControlButton>
-        <ControlButton active highlighted={showSettings} onClick={() => setShowSettings(true)} label="Audio and video settings">
-          <Settings className="h-5 w-5" />
-        </ControlButton>
+          {/* Panel toggles join the centre row until there is room on the right. */}
+          <div className="flex items-start gap-1 sm:gap-2 lg:hidden">{panelButtons}</div>
 
-        <button
-          onClick={() => (isHost ? setShowLeaveModal(true) : leave())}
-          aria-label="Leave the meeting"
-          className="ml-1 flex h-11 shrink-0 items-center gap-2 rounded-full bg-[#EF4444] px-4 font-semibold text-white transition-colors hover:bg-[#DC2626] sm:ml-2 sm:h-12 sm:px-6"
-        >
-          <PhoneOff className="h-5 w-5" />
-          <span className="hidden sm:inline">Leave</span>
-        </button>
+          <button
+            onClick={() => (isHost ? setShowLeaveModal(true) : leave())}
+            aria-label={isHost ? "Leave or end the meeting" : "Leave the meeting"}
+            title={isHost ? "Leave or end the meeting" : "Leave the meeting"}
+            className="ml-1 flex h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-[#EA4335] px-3 text-[14px] font-semibold text-white shadow-lg shadow-red-900/30 transition-all hover:bg-[#D93025] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 active:scale-95 sm:ml-3 sm:h-12 sm:px-6"
+          >
+            <PhoneOff className="h-5 w-5" />
+            <span className="hidden sm:inline">Leave</span>
+          </button>
+        </div>
+
+        <div className="hidden items-start justify-end gap-2 lg:flex">{panelButtons}</div>
       </footer>
 
       {/* ── Host leave / end modal ── */}
@@ -897,16 +947,27 @@ function MeetingStage({
 
 // ─── Small building blocks ──────────────────────────────────────────
 
+/**
+ * A round control with a caption underneath (from sm: up).
+ *  - active=false   → red: the thing is OFF (mic muted, camera off)
+ *  - highlighted    → blue tint: a panel is open / you are presenting
+ *  - badge          → unread count (red); count → small neutral number
+ *  - dot            → green "feature is on" indicator
+ * The icon always contrasts with its background in every state.
+ */
 function ControlButton({
-  children, onClick, active, highlighted, label, disabled, badge,
+  children, onClick, active, highlighted, label, caption, disabled, badge, count, dot,
 }: {
   children: React.ReactNode
   onClick: () => void
   active: boolean
   highlighted?: boolean
   label: string
+  caption: string
   disabled?: boolean
   badge?: number
+  count?: number
+  dot?: boolean
 }) {
   return (
     <button
@@ -915,20 +976,38 @@ function ControlButton({
       aria-label={label}
       title={label}
       aria-pressed={highlighted}
-      className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:h-12 sm:w-12 ${
-        !active
-          ? "bg-[#EF4444] text-white hover:bg-[#DC2626]"
-          : highlighted
-            ? "bg-[var(--color-brand-blue)] text-white"
-            : "bg-[var(--color-surface-light)] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-card)]"
-      }`}
+      className="group flex shrink-0 flex-col items-center gap-1 rounded-xl focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 sm:w-16"
     >
-      {children}
-      {badge ? (
-        <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#EF4444] px-1 text-[10px] font-bold text-white">
-          {badge > 9 ? "9+" : badge}
-        </span>
-      ) : null}
+      <span
+        className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[var(--color-brand-blue)] group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-[var(--color-bg-secondary)] sm:h-12 sm:w-12 ${
+          !active
+            ? "bg-[#EA4335] text-white group-hover:bg-[#D93025]"
+            : highlighted
+              ? "bg-[#3B82F6]/20 text-[#93C5FD] ring-1 ring-inset ring-[#3B82F6]/60 group-hover:bg-[#3B82F6]/30"
+              : "bg-[var(--color-surface-light)] text-[var(--color-text-primary)] group-hover:bg-[#2A3760]"
+        }`}
+      >
+        {children}
+        {badge ? (
+          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#EA4335] px-1 text-[10px] font-bold text-white ring-2 ring-[var(--color-bg-secondary)]">
+            {badge > 9 ? "9+" : badge}
+          </span>
+        ) : count ? (
+          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#334155] px-1 text-[10px] font-semibold text-white ring-2 ring-[var(--color-bg-secondary)]">
+            {count > 99 ? "99+" : count}
+          </span>
+        ) : null}
+        {dot ? (
+          <span className="absolute right-0 top-0 h-3 w-3 rounded-full bg-[#22C55E] ring-2 ring-[var(--color-bg-secondary)]" aria-hidden="true" />
+        ) : null}
+      </span>
+      <span
+        className={`hidden whitespace-nowrap text-[11px] font-medium leading-none sm:block ${
+          highlighted ? "text-[#93C5FD]" : "text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)]"
+        }`}
+      >
+        {caption}
+      </span>
     </button>
   )
 }
