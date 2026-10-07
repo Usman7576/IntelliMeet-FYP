@@ -5,7 +5,7 @@
  * ngrok, so the app (and "Continue with Google") works on any device, on any
  * network or mobile data, without deploying anything. Your PC stays the server.
  *
- * Needs two values in frontend/.env.local (git-ignored, never sent to the browser):
+ * Needs two values in frontend/.env (no VITE_ prefix, so never sent to the browser):
  *   NGROK_AUTHTOKEN=...            ngrok dashboard → "Your Authtoken"
  *   NGROK_DOMAIN=xyz.ngrok-free.app ngrok dashboard → Domains (free static domain)
  *
@@ -22,7 +22,7 @@ const domain = env.NGROK_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+
 
 if (!authtoken || !domain || authtoken.startsWith('paste_') || domain.startsWith('paste_')) {
   console.error(`
-  ✖  dev:public needs your ngrok details in frontend/.env.local:
+  ✖  dev:public needs your ngrok details in frontend/.env:
 
        NGROK_AUTHTOKEN=<your authtoken>
        NGROK_DOMAIN=<your-free-static-domain>.ngrok-free.app
@@ -30,7 +30,7 @@ if (!authtoken || !domain || authtoken.startsWith('paste_') || domain.startsWith
      1. Sign up free at https://ngrok.com
      2. Dashboard → "Your Authtoken"  → copy it
      3. Dashboard → Domains → claim your free static domain → copy it
-     4. Paste both into frontend/.env.local and run this again.
+     4. Paste both into frontend/.env and run this again.
 `)
   process.exit(1)
 }
