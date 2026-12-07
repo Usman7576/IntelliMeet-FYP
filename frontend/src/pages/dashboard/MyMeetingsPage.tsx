@@ -4,9 +4,10 @@ import { Card, CardContent } from "@/components/ui/Card"
 import { Button } from "@/components/ui/Button"
 import {
   Video, Calendar, Clock, Users, Search, Loader2, Pencil, XCircle, Link2, CalendarPlus, Lock, CalendarClock,
+  Download, FileText, RefreshCw,
 } from "lucide-react"
 import { Input } from "@/components/ui/Input"
-import { meetingApi, describeApiError, type MeetingDto } from "@/lib/api"
+import { meetingApi, describeApiError, type MeetingDto, type MeetingMinutesDto } from "@/lib/api"
 import { meetingLink } from "@/lib/meetingId"
 import { useToastStore } from "@/store/useToastStore"
 import {
@@ -33,6 +34,116 @@ function groupLabel(m: MeetingDto, now: number): string {
   if (diffDays <= 0) return "Today"
   if (diffDays === 1) return "Tomorrow"
   return day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })
+}
+
+/**
+ * Download the transcript and the AI-written minutes of a finished meeting.
+ * Minutes are written in the background after the meeting ends, so their
+ * button reflects the current state and the host can regenerate them.
+ */
+function TranscriptActions({ meeting }: { meeting: MeetingDto }) {
+  const addToast = useToastStore((s) => s.addToast)
+  const [minutes, setMinutes] = useState<MeetingMinutesDto["status"] | null>(null)
+  const [busy, setBusy] = useState<"transcript" | "minutes" | "regenerate" | null>(null)
+
+  const refresh = useCallback(() => {
+    meetingApi
+      .minutes(meeting.meetingId)
+      .then(({ minutes: m }) => setMinutes(m.status))
+      .catch(() => setMinutes(null))
+  }, [meeting.meetingId])
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  // A meeting that ended a while ago with no minutes job (e.g. the server
+  // restarted meanwhile) will not get one by itself: offer Regenerate instead
+  // of waiting.
+  const endedLongAgo = !!meeting.endedAt && Date.now() - new Date(meeting.endedAt).getTime() > 3 * 60_000
+  const stuck = minutes === "NOT_STARTED" && endedLongAgo
+
+  // While minutes are being written, check back every few seconds.
+  useEffect(() => {
+    if (minutes !== "PENDING" && !(minutes === "NOT_STARTED" && !stuck)) return
+    const timer = setTimeout(refresh, 5000)
+    return () => clearTimeout(timer)
+  }, [minutes, stuck, refresh])
+
+  const download = async (kind: "transcript" | "minutes") => {
+    setBusy(kind)
+    try {
+      await meetingApi.downloadText(meeting.meetingId, kind)
+    } catch (err) {
+      addToast({ message: describeApiError(err), variant: "error" })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const regenerate = async () => {
+    setBusy("regenerate")
+    try {
+      await meetingApi.regenerateMinutes(meeting.meetingId)
+      setMinutes("PENDING")
+      addToast({ message: "Writing the minutes again…", variant: "success" })
+    } catch (err) {
+      addToast({ message: describeApiError(err), variant: "error" })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const minutesLabel =
+    minutes === "READY"
+      ? "Minutes"
+      : stuck
+        ? "No minutes yet"
+        : minutes === "PENDING" || minutes === "NOT_STARTED"
+        ? "Writing minutes…"
+        : minutes === "EMPTY"
+          ? "No speech recorded"
+          : minutes === "FAILED"
+            ? "Minutes failed"
+            : "Minutes"
+
+  return (
+    <div className="flex flex-wrap items-center sm:justify-end gap-2 shrink-0 w-full sm:w-auto">
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => download("transcript")}
+        isLoading={busy === "transcript"}
+        className="h-10 sm:h-8 border border-[#E2E8F0] text-[#0F172A]"
+      >
+        <Download className="h-4 w-4 mr-1" /> Transcript
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => download("minutes")}
+        isLoading={busy === "minutes"}
+        disabled={minutes !== "READY"}
+        title={minutes === "FAILED" ? "The minutes could not be written" : undefined}
+        className="h-10 sm:h-8 border border-[#E2E8F0] text-[#0F172A]"
+      >
+        <FileText className="h-4 w-4 mr-1" /> {minutesLabel}
+      </Button>
+      {meeting.isHost && (minutes === "FAILED" || minutes === "READY" || stuck) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={regenerate}
+          isLoading={busy === "regenerate"}
+          title="Write the minutes again"
+          aria-label="Regenerate minutes"
+          className="h-10 sm:h-8 text-[#64748B]"
+        >
+          <RefreshCw className="h-4 w-4" />
+        </Button>
+      )}
+    </div>
+  )
 }
 
 function MeetingCard({
@@ -136,6 +247,10 @@ function MeetingCard({
               )}
             </div>
           </div>
+
+          {meeting.status === "ENDED" && meeting.transcript?.enabled && (meeting.isHost || meeting.joined) && (
+            <TranscriptActions meeting={meeting} />
+          )}
 
           {upcoming && (
             <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0 w-full sm:w-auto">

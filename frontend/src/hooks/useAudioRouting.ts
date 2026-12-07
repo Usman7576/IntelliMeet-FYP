@@ -6,7 +6,11 @@ import {
   type RemoteParticipant,
   type RemoteTrackPublication,
 } from 'livekit-client'
-import { parseTranslationTrackName, shouldSubscribeTranslation } from '@/lib/routingPolicy'
+import {
+  parseTranslationTrackName,
+  shouldMuteOriginal,
+  shouldSubscribeTranslation,
+} from '@/lib/routingPolicy'
 
 /**
  * ============================================================
@@ -21,8 +25,8 @@ import { parseTranslationTrackName, shouldSubscribeTranslation } from '@/lib/rou
  *     RemoteTrackPublication.setSubscribed(). No other participant is affected
  *     and nothing is renegotiated on the speaker's side.
  *   - Only THIS listener's toggle and language are consulted.
- *   - Every uncertain case keeps the raw voice. A silent listener is a worse
- *     failure than hearing the original.
+ *   - The raw voice stays subscribed until this listener has the matching
+ *     translated track. A silent listener is worse than hearing the original.
  * ============================================================
  */
 
@@ -45,14 +49,6 @@ interface Options {
    * every translated track dropped — a normal call.
    */
   active: boolean
-  /**
-   * Client-only fallback, used when no server agent is running: true means
-   * the speaker's own browser is broadcasting translations this listener plays
-   * locally. Read through a ref, so changing it never rebuilds the listeners.
-   */
-  shouldMuteOriginal: (identity: string) => boolean
-  /** Changes whenever decision inputs change; re-runs reconciliation. */
-  decisionKey: string
   /** The language this listener wants to hear. */
   targetLang: string
 }
@@ -77,15 +73,10 @@ function rawMicOf(participant: RemoteParticipant): RemoteTrackPublication | unde
 export function useAudioRouting({
   room,
   active,
-  shouldMuteOriginal,
-  decisionKey,
   targetLang,
 }: Options) {
   /** Identities whose raw audio this listener is currently not receiving. */
   const [mutedSpeakers, setMutedSpeakers] = useState<string[]>([])
-
-  const decide = useRef(shouldMuteOriginal)
-  decide.current = shouldMuteOriginal
 
   // Read through a ref. `reconcile` is memoised on `room` alone, so the event
   // listeners are not torn down on every render — which means any prop it read
@@ -123,11 +114,11 @@ export function useAudioRouting({
           })
 
           if (want) {
-            speakersWithMyTranslation.add(track.speaker)
             if (!pub.isSubscribed) {
               pub.setSubscribed(true)
               console.log(`[AI] ${stamp()} translation subscribed: ${pub.trackName}`)
             }
+            if (pub.track) speakersWithMyTranslation.add(track.speaker)
           } else if (pub.isSubscribed) {
             pub.setSubscribed(false)
             console.log(`[AI] ${stamp()} translation dropped: ${pub.trackName}`)
@@ -141,13 +132,10 @@ export function useAudioRouting({
         const raw = rawMicOf(participant)
         if (!raw) continue
 
-        // Require positive evidence that translated audio exists for this
-        // speaker: an agent track in my language, or (no agent) the speaker's
-        // browser broadcasting translations.
-        const wantRawMuted =
-          isActive &&
-          (speakersWithMyTranslation.has(participant.identity) ||
-            decide.current(participant.identity))
+        const wantRawMuted = shouldMuteOriginal({
+          active: isActive,
+          translationAvailable: speakersWithMyTranslation.has(participant.identity),
+        })
 
         if (wantRawMuted && raw.isSubscribed) {
           raw.setSubscribed(false)
@@ -205,7 +193,7 @@ export function useAudioRouting({
     return () => {
       for (const event of events) room.off(event, onChange)
     }
-  }, [room, active, decisionKey, targetLang, reconcile])
+  }, [room, active, targetLang, reconcile])
 
   // Restore on teardown. Without this, unmounting with AI on would leave this
   // listener unsubscribed from people who are still talking.

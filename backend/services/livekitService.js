@@ -102,6 +102,9 @@ const egressClient = () => {
   return _egressClient;
 };
 
+/** livekit.AudioMixing.DUAL_CHANNEL_AGENT (protocol enum value 1). */
+const AUDIO_MIXING_DUAL_CHANNEL_AGENT = 1;
+
 /** Start a private room composite recording directly into Amazon S3. */
 const startRecording = (roomName, meetingId) => {
   const client = egressClient();
@@ -117,15 +120,25 @@ const startRecording = (roomName, meetingId) => {
   };
 
   return wrap('startRecording', () =>
-    client.startRoomCompositeEgress(roomName, {
-      file: {
-        filepath: objectKey,
-        output: {
-          case: 's3',
-          value: s3,
+    client.startRoomCompositeEgress(
+      roomName,
+      {
+        file: {
+          filepath: objectKey,
+          output: {
+            case: 's3',
+            value: s3,
+          },
         },
       },
-    })
+      // The translation agent joins as an AGENT participant (agent/src/index.js)
+      // and publishes synthetic translated voices. Room composite egress has no
+      // way to leave one participant out, so instead the agent's audio goes on
+      // its own stereo channel: people's real voices on one side, translations
+      // on the other, never mixed over each other. Muting one channel in any
+      // player gives the original meeting audio.
+      { audioMixing: AUDIO_MIXING_DUAL_CHANNEL_AGENT }
+    )
   ).then((egress) => ({ egress, objectKey }));
 };
 

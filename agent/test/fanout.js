@@ -3,22 +3,22 @@
  *
  * Three real participants join a real LiveKit room alongside the agent:
  *   A  speaks English, wants English, AI ON   (publishes English speech)
- *   B  speaks Urdu,    wants Urdu,    AI ON   (publishes Urdu speech)
+ *   B  speaks French,  wants French,  AI ON   (publishes French speech)
  *   C  speaks English, wants English, AI OFF  (listens only)
  *
  * Phase 1 — expected agent output:
- *   translation:A:ur   A's English for B              (B wants ur)
- *   translation:B:en   B's Urdu for A                 (A wants en)
- *   and NOTHING else: no A:en, no B:ur (no-op pairs), and C, with AI off,
+ *   translation:A:fr   A's English for B              (B wants fr)
+ *   translation:B:en   B's French for A               (A wants en)
+ *   and NOTHING else: no A:en, no B:fr (no-op pairs), and C, with AI off,
  *   causes no session at all.
  *
- * Phase 2 — C turns AI on wanting French. Expected additions:
- *   translation:A:fr and translation:B:fr    (fan-out to a third language)
+ * Phase 2 — C turns AI on wanting German. Expected additions:
+ *   translation:A:de and translation:B:de    (fan-out to a third language)
  *
- * Phase 3 — C turns AI off again. Expected: the French tracks are CLOSED,
- *   because no listener wants French any more.
+ * Phase 3 — C turns AI off again. Expected: the German tracks are CLOSED,
+ *   because no listener wants German any more.
  *
- * Also verifies that B actually RECEIVES audio on translation:A:ur.
+ * Also verifies that B actually RECEIVES audio on translation:A:fr.
  *
  *   node src/index.js --room fanout-test        (terminal 1)
  *   node test/fanout.js --room fanout-test      (terminal 2)
@@ -37,10 +37,12 @@ const {
   dispose,
 } = require('@livekit/rtc-node');
 const { AccessToken } = require('livekit-server-sdk');
+const { PollyClient, SynthesizeSpeechCommand } = require('@aws-sdk/client-polly');
 const config = require('../src/config');
 
 const RATE = 16000;
 const FRAME = RATE / 100;
+const polly = new PollyClient({ region: config.AWS_REGION });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toISOString().slice(11, 23);
 
@@ -50,22 +52,18 @@ const arg = (flag, fallback) => {
 };
 
 async function tts(text, voice, lang) {
-  const ssml = `<speak version='1.0' xml:lang='${lang}'><voice name='${voice}'>${text}</voice></speak>`;
-  const res = await fetch(
-    `https://${config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`,
-    {
-      method: 'POST',
-      headers: {
-        'Ocp-Apim-Subscription-Key': config.AZURE_SPEECH_KEY,
-        'Content-Type': 'application/ssml+xml',
-        'X-Microsoft-OutputFormat': 'riff-16khz-16bit-mono-pcm',
-      },
-      body: ssml,
-    }
-  );
-  if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const body = buf.slice(0, 4).toString('latin1') === 'RIFF' ? buf.subarray(44) : buf;
+  const response = await polly.send(new SynthesizeSpeechCommand({
+    Engine: 'standard',
+    LanguageCode: lang,
+    OutputFormat: 'pcm',
+    SampleRate: String(RATE),
+    Text: text,
+    VoiceId: voice,
+  }));
+  if (!response.AudioStream) throw new Error('AWS Polly returned no audio stream');
+  const chunks = [];
+  for await (const chunk of response.AudioStream) chunks.push(Buffer.from(chunk));
+  const body = Buffer.concat(chunks);
   const out = new Int16Array(body.byteLength >> 1);
   for (let i = 0; i < out.length; i++) out[i] = body.readInt16LE(i * 2);
   return out;
@@ -237,26 +235,26 @@ async function main() {
 
   // Everyone advertises their languages — C included, even with AI off.
   await announce(A, { on: true, speak: 'en', hear: 'en' });
-  await announce(B, { on: true, speak: 'ur', hear: 'ur' });
+  await announce(B, { on: true, speak: 'fr', hear: 'fr' });
   await announce(C, { on: false, speak: 'en', hear: 'en' });
 
   console.log(`[test] ${stamp()} phase 1: waiting for the agent to fan out`);
-  await waitFor(C, (t) => t.includes('translation:user-A:ur') && t.includes('translation:user-B:en'), 30_000);
+  await waitFor(C, (t) => t.includes('translation:user-A:fr') && t.includes('translation:user-B:en'), 30_000);
   await sleep(3000); // let any wrongly-produced extra tracks show up too
   results.push(
     expectSet(
       'Phase 1 — per-listener fan-out; C (AI off) causes no session',
       translationTracks(C),
-      ['translation:user-A:ur', 'translation:user-B:en']
+      ['translation:user-A:fr', 'translation:user-B:en']
     )
   );
 
-  console.log(`[test] ${stamp()} A speaks English, B speaks Urdu`);
-  const [enPcm, urPcm] = await Promise.all([
-    tts('Hello everyone, the project deadline is next Friday.', 'en-US-JennyNeural', 'en-US'),
-    tts('السلام علیکم، کیا آپ مجھے سن سکتے ہیں؟', 'ur-PK-UzmaNeural', 'ur-PK'),
+  console.log(`[test] ${stamp()} A speaks English, B speaks French`);
+  const [enPcm, frPcm] = await Promise.all([
+    tts('Hello everyone, the project deadline is next Friday.', 'Joanna', 'en-US'),
+    tts('Bonjour tout le monde, le projet se termine vendredi prochain.', 'Lea', 'fr-FR'),
   ]);
-  await Promise.all([speak(micA, enPcm, 'user-A'), speak(micB, urPcm, 'user-B')]);
+  await Promise.all([speak(micA, enPcm, 'user-A'), speak(micB, frPcm, 'user-B')]);
   const speechEndedAt = Date.now();
   console.log(`[test] ${stamp()} speech ended; polling for translated audio (limit 15s)`);
 
@@ -277,44 +275,44 @@ async function main() {
 
   const heardSeconds = bHeardFromA / RATE;
   const heardOk = heardSeconds > 0.5;
-  console.log(`\n${heardOk ? 'PASS' : 'FAIL'}  A -> B: B actually receives A's English as Urdu audio`);
+  console.log(`\n${heardOk ? 'PASS' : 'FAIL'}  A -> B: B actually receives A's English as French audio`);
   console.log(`   non-silent translated audio received by B: ${heardSeconds.toFixed(2)}s`);
   results.push(heardOk);
 
   const reverseSeconds = aHeardFromB / RATE;
   const reverseOk = reverseSeconds > 0.5;
-  console.log(`\n${reverseOk ? 'PASS' : 'FAIL'}  B -> A: A actually receives B's Urdu as English audio`);
+  console.log(`\n${reverseOk ? 'PASS' : 'FAIL'}  B -> A: A actually receives B's French as English audio`);
   console.log(`   non-silent translated audio received by A: ${reverseSeconds.toFixed(2)}s`);
   results.push(reverseOk);
 
-  console.log(`\n[test] ${stamp()} phase 2: C turns AI ON wanting French`);
-  await announce(C, { on: true, speak: 'en', hear: 'fr' });
-  await waitFor(C, (t) => t.includes('translation:user-A:fr') && t.includes('translation:user-B:fr'), 30_000);
+  console.log(`\n[test] ${stamp()} phase 2: C turns AI ON wanting German`);
+  await announce(C, { on: true, speak: 'en', hear: 'de' });
+  await waitFor(C, (t) => t.includes('translation:user-A:de') && t.includes('translation:user-B:de'), 30_000);
   await sleep(2000);
   results.push(
     expectSet(
       'Phase 2 — a new listener language fans out for EVERY speaker',
       translationTracks(A),
-      ['translation:user-A:fr', 'translation:user-A:ur', 'translation:user-B:en', 'translation:user-B:fr']
+      ['translation:user-A:fr', 'translation:user-B:en', 'translation:user-A:de', 'translation:user-B:de']
     )
   );
 
   console.log(`\n[test] ${stamp()} phase 3: C turns AI OFF again`);
-  await announce(C, { on: false, speak: 'en', hear: 'fr' });
-  await waitFor(A, (t) => !t.some((n) => n.endsWith(':fr')), 30_000);
+  await announce(C, { on: false, speak: 'en', hear: 'de' });
+  await waitFor(A, (t) => !t.some((n) => n.endsWith(':de')), 30_000);
   await sleep(2000);
   results.push(
     expectSet(
-      'Phase 3 — French sessions close when no listener wants French',
+      'Phase 3 — German sessions close when no listener wants German',
       translationTracks(A),
-      ['translation:user-A:ur', 'translation:user-B:en']
+      ['translation:user-A:fr', 'translation:user-B:en']
     )
   );
 
   console.log('\n=== END-TO-END: speaker stops -> listener RECEIVES translated audio (NFR <= 3000 ms) ===');
   for (const [speaker, listener, label] of [
-    ['user-A', 'user-B', 'A (English) -> B hears Urdu  '],
-    ['user-B', 'user-A', 'B (Urdu)    -> A hears English'],
+    ['user-A', 'user-B', 'A (English) -> B hears French '],
+    ['user-B', 'user-A', 'B (French)  -> A hears English'],
   ]) {
     const end = speechEndedAtBy[speaker];
     const heard = firstHeardAt[listener];

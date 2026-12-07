@@ -6,8 +6,8 @@
  * on the first utterance. Mirrors the validation style of
  * backend/config/environment.js so the two feel like one project.
  *
- * The agent is a SERVER process, so it legitimately holds the LiveKit API
- * secret and the Azure Speech key. Neither ever reaches a browser.
+ * The agent is a server process, so AWS credentials stay here and are resolved
+ * by the AWS SDK credential provider chain. They never reach a browser.
  * ============================================================
  */
 
@@ -23,8 +23,7 @@ const REQUIRED = [
   'LIVEKIT_URL',
   'LIVEKIT_API_KEY',
   'LIVEKIT_API_SECRET',
-  'AZURE_SPEECH_KEY',
-  'AZURE_SPEECH_REGION',
+  'AWS_REGION',
 ];
 
 const missing = REQUIRED.filter((key) => !process.env[key]);
@@ -58,8 +57,7 @@ module.exports = {
   LIVEKIT_API_KEY: process.env.LIVEKIT_API_KEY,
   LIVEKIT_API_SECRET: process.env.LIVEKIT_API_SECRET,
 
-  AZURE_SPEECH_KEY: process.env.AZURE_SPEECH_KEY,
-  AZURE_SPEECH_REGION: process.env.AZURE_SPEECH_REGION,
+  AWS_REGION: process.env.AWS_REGION || process.env.MEETING_RECORDINGS_S3_REGION,
 
   /** Room to serve. Required — the agent joins one room per process. */
   ROOM_NAME: process.env.AGENT_ROOM || null,
@@ -77,16 +75,27 @@ module.exports = {
   SOURCE_LANGUAGE: (process.env.AGENT_SOURCE_LANGUAGE || 'en').toLowerCase(),
 
   /**
-   * How long a pause ends a sentence, in ms. Every sentence waits this long
-   * after the speaker stops before translation begins, so it is a direct
-   * latency lever. Lower (500-600) = faster but long sentences get split into
-   * fragments; higher = whole sentences but slower. Azure accepts 100-5000.
+   * How long the agent waits in a room with no people before leaving, in ms.
+   *
+   * The agent is itself a participant, so while it stays LiveKit never sees
+   * the room as empty: the room never closes, the meeting is never marked
+   * ENDED, and the S3 recording keeps running. Leaving after this grace lets
+   * the room close normally. The grace also covers the gap between the
+   * backend starting the agent and the first person actually connecting.
    */
-  SEGMENTATION_SILENCE_MS: String(
-    Math.min(5000, Math.max(100, parseInt(process.env.AGENT_SEGMENTATION_SILENCE_MS, 10) || 800))
-  ),
+  EMPTY_ROOM_GRACE_MS: Math.max(1000, parseInt(process.env.AGENT_EMPTY_ROOM_GRACE_MS, 10) || 30000),
 
-  /** Azure emits 16 kHz mono PCM for translation synthesis (measured). */
+  /**
+   * Transcript capture. The agent asks the backend whether the meeting is
+   * being transcribed, and posts each finished sentence back to it. Both
+   * values normally come from backend/.env, which this process also reads.
+   */
+  BACKEND_INTERNAL_URL: (
+    process.env.BACKEND_INTERNAL_URL || `http://127.0.0.1:${process.env.PORT || 3001}/api`
+  ).replace(/\/$/, ''),
+  AGENT_INTERNAL_SECRET: process.env.AGENT_INTERNAL_SECRET || null,
+
+  /** Transcribe Streaming input and Polly output use 16 kHz mono PCM. */
   AUDIO_SAMPLE_RATE: 16000,
   AUDIO_CHANNELS: 1,
 };

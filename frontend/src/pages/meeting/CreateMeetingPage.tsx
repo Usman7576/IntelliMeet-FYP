@@ -6,11 +6,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/Select"
 import {
   Copy, Calendar as CalendarIcon, Clock, CheckCircle2, ClipboardCheck, X, Bell, Users, Globe, Loader2, CalendarPlus,
+  FileText,
 } from "lucide-react"
+import { Switch } from "@/components/ui/Switch"
 import { useToastStore } from "@/store/useToastStore"
-import { meetingApi, describeApiError, type MeetingDto, type ScheduleInput } from "@/lib/api"
+import { aiApi, meetingApi, describeApiError, type MeetingDto, type ScheduleInput } from "@/lib/api"
 import { meetingLink } from "@/lib/meetingId"
-import { LANGUAGES } from "@/lib/languages"
+import { selectableLanguages, sharedMeetingLanguages, type AvailableLanguage } from "@/lib/languages"
 import {
   DURATION_OPTIONS, REMINDER_OPTIONS, MAX_INVITEES, browserTimeZone, canManage, defaultStart, formatDurationMinutes,
   formatLongDateTime, fromLocalInputs, googleCalendarUrl, isEmail, splitEmails, toLocalInputs,
@@ -29,6 +31,10 @@ interface FormState {
   reminders: number[]
   primaryLang: string
   secondaryLang: string
+  /** Record a transcript and write meeting minutes when it ends. */
+  transcriptEnabled: boolean
+  /** Language the transcript and minutes are stored in. */
+  transcriptLang: string
 }
 
 const initialForm = (type: MeetingType): FormState => ({
@@ -40,6 +46,8 @@ const initialForm = (type: MeetingType): FormState => ({
   reminders: [30],
   primaryLang: "en",
   secondaryLang: "zh",
+  transcriptEnabled: false,
+  transcriptLang: "en",
 })
 
 const labelClass = "block text-[13px] font-medium text-[#0F172A] mb-1.5"
@@ -169,6 +177,13 @@ export function CreateMeetingPage() {
     initialForm(isEdit || searchParams.get("type") === "scheduled" ? "scheduled" : "instant")
   )
   const [isLoading, setIsLoading] = useState(false)
+  const [languageOptions, setLanguageOptions] = useState<AvailableLanguage[] | null>(null)
+  const meetingLanguages = useMemo(
+    () => (languageOptions ? sharedMeetingLanguages(languageOptions) : []),
+    [languageOptions]
+  )
+  const [languageLoading, setLanguageLoading] = useState(true)
+  const [languageError, setLanguageError] = useState("")
   const [loadingExisting, setLoadingExisting] = useState(isEdit)
   /** Edit mode only: the meeting could not be loaded or may not be changed */
   const [blocked, setBlocked] = useState(false)
@@ -178,6 +193,39 @@ export function CreateMeetingPage() {
   const [isCopiedLink, setIsCopiedLink] = useState(false)
 
   const update = (patch: Partial<FormState>) => setForm((f) => ({ ...f, ...patch }))
+
+  useEffect(() => {
+    let cancelled = false
+    aiApi
+      .getConfig()
+      .then(({ languages }) => {
+        if (!cancelled) setLanguageOptions(languages)
+      })
+      .catch((err) => {
+        if (!cancelled) setLanguageError(`Couldn't load AWS-supported languages: ${describeApiError(err)}`)
+      })
+      .finally(() => {
+        if (!cancelled) setLanguageLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!meetingLanguages.length) return
+    const fallback = meetingLanguages.find((language) => language.code === "en")?.code ?? meetingLanguages[0].code
+    setForm((current) => {
+      const primaryLang = meetingLanguages.some((language) => language.code === current.primaryLang)
+        ? current.primaryLang
+        : fallback
+      const secondaryLang = meetingLanguages.some((language) => language.code === current.secondaryLang)
+        ? current.secondaryLang
+        : primaryLang
+      if (primaryLang === current.primaryLang && secondaryLang === current.secondaryLang) return current
+      return { ...current, primaryLang, secondaryLang }
+    })
+  }, [meetingLanguages, form.primaryLang, form.secondaryLang])
 
   // Edit mode: load the meeting and prefill the form.
   useEffect(() => {
@@ -206,6 +254,8 @@ export function CreateMeetingPage() {
           reminders: meeting.reminders.filter((r) => r.channel === "EMAIL").map((r) => r.minutesBefore),
           primaryLang: meeting.sourceLanguage,
           secondaryLang: meeting.targetLanguage,
+          transcriptEnabled: !!meeting.transcript?.enabled,
+          transcriptLang: meeting.transcript?.language || meeting.sourceLanguage,
         })
       })
       .catch((err) => {
@@ -231,10 +281,31 @@ export function CreateMeetingPage() {
   const durationChoices = DURATION_OPTIONS.includes(form.durationMinutes)
     ? DURATION_OPTIONS
     : [...DURATION_OPTIONS, form.durationMinutes].sort((a, b) => a - b)
+  const sourceLanguages = meetingLanguages
+  const targetLanguages = meetingLanguages
+  const transcriptLanguages = languageOptions
+    ? selectableLanguages(languageOptions, "translationSupported", form.transcriptLang)
+    : []
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError("")
+    if (languageLoading || languageError || !languageOptions) return
+    if (!sourceLanguages.some((language) => language.code === form.primaryLang && language.transcriptionSupported)) {
+      setError("Choose a spoken language supported by AWS Transcribe.")
+      return
+    }
+    if (!targetLanguages.some((language) => language.code === form.secondaryLang)) {
+      setError("Choose a language supported for both speaking and translation.")
+      return
+    }
+    if (
+      form.transcriptEnabled &&
+      !transcriptLanguages.some((language) => language.code === form.transcriptLang && language.translationSupported)
+    ) {
+      setError("Choose a transcript language supported by AWS Translate.")
+      return
+    }
     if (form.type === "scheduled" && (!startAt || startError)) {
       setError(startError || "Choose a date and time for the meeting.")
       return
@@ -242,7 +313,11 @@ export function CreateMeetingPage() {
     setIsLoading(true)
     try {
       const title = form.title.trim() || "Untitled meeting"
-      const languages = { sourceLanguage: form.primaryLang, targetLanguage: form.secondaryLang }
+      const transcript = {
+        transcriptEnabled: form.transcriptEnabled,
+        ...(form.transcriptEnabled ? { transcriptLanguage: form.transcriptLang } : {}),
+      }
+      const languages = { sourceLanguage: form.primaryLang, targetLanguage: form.secondaryLang, ...transcript }
       if (form.type === "instant") {
         const { meeting } = await meetingApi.create({ title, ...languages })
         setCreated(meeting)
@@ -259,6 +334,9 @@ export function CreateMeetingPage() {
       }
       if (isEdit) {
         await meetingApi.reschedule(editId!, schedule)
+        // Rescheduling covers time and guests; transcript settings are a
+        // separate host edit.
+        await meetingApi.update(editId!, transcript)
         addToast({ message: "Meeting updated. Guests have been notified of any changes.", variant: "success" })
         navigate("/dashboard/meetings")
         return
@@ -410,9 +488,9 @@ export function CreateMeetingPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
-          {error && (
+          {(error || languageError) && (
             <div role="alert" className="mb-6 rounded-lg border border-red-200 bg-red-50 p-3 text-[14px] text-red-600 break-words">
-              {error}
+              {error || languageError}
               {blocked && (
                 <Link to="/dashboard/meetings" className="block mt-1 font-medium underline">Back to My Meetings</Link>
               )}
@@ -571,10 +649,10 @@ export function CreateMeetingPage() {
                   <div>
                     <label className="block text-[13px] font-medium text-[#64748B] mb-1.5">Primary Language</label>
                     <Select value={form.primaryLang} onValueChange={(v) => update({ primaryLang: v })}>
-                      <SelectTrigger className="h-11 sm:h-10"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="h-11 sm:h-10" disabled={languageLoading || !!languageError}><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        {LANGUAGES.map((language) => (
-                          <SelectItem key={language.code} value={language.code}>
+                        {sourceLanguages.map((language) => (
+                          <SelectItem key={language.code} value={language.code} disabled={!language.transcriptionSupported}>
                             {language.label}
                           </SelectItem>
                         ))}
@@ -584,10 +662,10 @@ export function CreateMeetingPage() {
                   <div>
                     <label className="block text-[13px] font-medium text-[#64748B] mb-1.5">Secondary Language</label>
                     <Select value={form.secondaryLang} onValueChange={(v) => update({ secondaryLang: v })}>
-                      <SelectTrigger className="h-11 sm:h-10"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="h-11 sm:h-10" disabled={languageLoading || !!languageError}><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        {LANGUAGES.map((language) => (
-                          <SelectItem key={language.code} value={language.code}>
+                        {targetLanguages.map((language) => (
+                          <SelectItem key={language.code} value={language.code} disabled={!language.transcriptionSupported || !language.translationSupported}>
                             {language.label}
                           </SelectItem>
                         ))}
@@ -596,6 +674,43 @@ export function CreateMeetingPage() {
                   </div>
                 </div>
                 <p className="text-[13px] text-[#64748B]">Each participant can override these with their personal settings.</p>
+                {languageLoading && <p role="status" className="text-xs text-[#64748B]">Loading AWS-supported languages…</p>}
+              </div>
+
+              <div className="p-4 sm:p-5 rounded-lg bg-white border border-[#E2E8F0] space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h4 className="font-medium text-[#0F172A] text-sm flex items-center gap-1.5">
+                      <FileText className="h-4 w-4 text-[#64748B]" /> Transcript &amp; Meeting Minutes
+                    </h4>
+                    <p className="text-[13px] text-[#64748B] mt-1">
+                      Save what everyone says in one language, and get AI-written minutes when the meeting ends.
+                      Let participants know the meeting is being transcribed.
+                    </p>
+                  </div>
+                  <Switch
+                    aria-label="Record transcript and minutes"
+                    checked={form.transcriptEnabled}
+                    onCheckedChange={(checked) =>
+                      update({ transcriptEnabled: checked, transcriptLang: form.transcriptLang || form.primaryLang })
+                    }
+                  />
+                </div>
+                {form.transcriptEnabled && (
+                  <div className="sm:max-w-xs">
+                    <label className="block text-[13px] font-medium text-[#64748B] mb-1.5">Transcript language</label>
+                    <Select value={form.transcriptLang} onValueChange={(v) => update({ transcriptLang: v })}>
+                      <SelectTrigger className="h-11 sm:h-10" aria-label="Transcript language" disabled={languageLoading || !!languageError}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {transcriptLanguages.map((language) => (
+                          <SelectItem key={language.code} value={language.code} disabled={!language.translationSupported}>
+                            {language.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col sm:flex-row sm:justify-end gap-3 pt-4">
@@ -610,6 +725,7 @@ export function CreateMeetingPage() {
                 <Button
                   type="submit"
                   isLoading={isLoading}
+                  disabled={languageLoading || !!languageError || !languageOptions}
                   className="h-11 sm:h-10 w-full sm:w-auto bg-[#3B82F6] text-white hover:bg-[#2563EB]"
                 >
                   {isEdit ? "Save Changes" : form.type === "scheduled" ? "Schedule Meeting" : "Create Meeting"}

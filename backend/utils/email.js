@@ -22,10 +22,8 @@ let cachedTransporter = null;
 const createTransporter = async () => {
   if (cachedTransporter) return cachedTransporter;
 
-  console.log("=== EMAIL CONFIGURATION CHECK ===");
-  console.log("SMTP_HOST:", process.env.SMTP_HOST);
-  console.log("SMTP_USER:", process.env.SMTP_USER);
-  console.log("=================================");
+  // Never log the SMTP host or account: server logs are often shared or shipped
+  // to third-party log services.
 
   if (process.env.SMTP_HOST && process.env.SMTP_USER) {
     const transporter = nodemailer.createTransport({
@@ -41,7 +39,7 @@ const createTransporter = async () => {
     // Try to verify, if it fails, throw an error instead of silently falling back
     try {
       await transporter.verify();
-      console.log("✅ SMTP connection verified in createTransporter");
+      console.log("✅ SMTP connection verified");
       cachedTransporter = transporter;
       return transporter;
     } catch (err) {

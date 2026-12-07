@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import basicSsl from '@vitejs/plugin-basic-ssl'
@@ -46,7 +46,21 @@ function printNipUrls(): Plugin {
  */
 const BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:3001'
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
+  // A production build without VITE_API_URL calls /api on its own origin.
+  // That is right when Nginx serves the app AND proxies /api, wrong when the
+  // API has its own domain (e.g. api.yourdomain.com), so say so loudly.
+  if (command === 'build') {
+    const env = loadEnv(mode, process.cwd(), 'VITE_')
+    if (!env.VITE_API_URL) {
+      console.warn(
+        '\n⚠️  VITE_API_URL is not set: this build will call /api on the same domain it is served from.\n' +
+          '   If your backend has its own domain, set VITE_API_URL=https://api.yourdomain.com/api in\n' +
+          '   frontend/.env.production and build again.\n'
+      )
+    }
+  }
+
   /**
    * `npm run dev:lan` (mode "lan") serves the app to other devices on the
    * same network. Two things change, and both are required:

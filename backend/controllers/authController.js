@@ -29,8 +29,12 @@ const config = require('../config/environment');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { OAuth2Client } = require('google-auth-library');
+const accountCleanup = require('../services/accountCleanup');
 
 const googleClient = new OAuth2Client(config.GOOGLE_CLIENT_ID);
+
+/** Wrong verification codes allowed per code before the sign-up is discarded. */
+const MAX_OTP_ATTEMPTS = 5;
 
 // ============================================================
 // POST /api/auth/register
@@ -73,6 +77,7 @@ const register = async (req, res, next) => {
         email: email.toLowerCase(),
         password: hashedPassword,
         otpHash,
+        otpAttempts: 0, // a new code gets a fresh attempt budget
         createdAt: new Date(), // Reset TTL timer
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
@@ -359,6 +364,11 @@ const removeAvatar = async (req, res, next) => {
  */
 const deleteAccount = async (req, res, next) => {
   try {
+    // Meetings, history, invitations and transcripts first: if this fails
+    // the account still exists and the user can simply try again.
+    await accountCleanup.removeUserData(req.user, {
+      realtime: req.app && typeof req.app.get === 'function' ? req.app.get('realtime') : null,
+    });
     await User.findByIdAndDelete(req.user._id);
 
     return sendSuccess(res, 200, 'Account deleted successfully');
@@ -392,6 +402,18 @@ const verifyOtp = async (req, res, next) => {
 
     const isMatch = await bcrypt.compare(otp.toString(), pendingUser.otpHash);
     if (!isMatch) {
+      // Six digits are only a million guesses: cap wrong attempts per code.
+      // The per-IP rate limit alone does not stop guessing from many IPs.
+      const attempts = (pendingUser.otpAttempts || 0) + 1;
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        await PendingUser.deleteOne({ _id: pendingUser._id });
+        throw ApiError.of(
+          429,
+          'OTP_ATTEMPTS_EXCEEDED',
+          'Too many wrong codes. Please sign up again to get a new code.'
+        );
+      }
+      await PendingUser.updateOne({ _id: pendingUser._id }, { $inc: { otpAttempts: 1 } });
       throw ApiError.unauthorized('Invalid OTP code');
     }
 
@@ -453,6 +475,7 @@ const resendOtp = async (req, res, next) => {
     const otpHash = await bcrypt.hash(otp, salt);
 
     pendingUser.otpHash = otpHash;
+    pendingUser.otpAttempts = 0; // a new code gets a fresh attempt budget
     pendingUser.createdAt = new Date(); // Reset TTL
     await pendingUser.save();
 
@@ -481,8 +504,9 @@ const forgotPassword = async (req, res, next) => {
     const user = await User.findOne({ email: email.toLowerCase() });
 
     if (!user) {
-      // User requested explicit error instead of generic response
-      throw ApiError.notFound('No account found with that email address');
+      // Same answer as for a real account, so this endpoint cannot be used to
+      // find out which email addresses are registered.
+      return sendSuccess(res, 200, 'If that email is registered, a password reset link has been sent.');
     }
 
     // 1. Generate plain token

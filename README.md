@@ -28,6 +28,10 @@
 - **Real-Time Communication:** High-fidelity video and audio through LiveKit, a Selective Forwarding Unit, so each participant uploads once regardless of how many people are in the call. A legacy peer-to-peer mesh remains as an automatic fallback when LiveKit is not configured.
 - **Interactive Capabilities:** In-meeting text chat and dynamic screen sharing.
 - **Host Controls:** Robust administrative abilities including muting participants, disabling videos, kicking users, and safely ending the meeting for everyone.
+- **Scheduling:** Scheduled meetings with a join window, invitations by email (with calendar files), reminders, rescheduling and cancellation.
+- **Real-time AI translation:** The server-side LiveKit agent uses AWS Transcribe Streaming, Translate, and Polly to provide translated transcripts and speech. Urdu text translation is supported, but Urdu speech recognition and spoken output are unavailable.
+- **Transcripts & meeting minutes:** When the host turns it on, every sentence is stored in MongoDB in the chosen language as it is spoken, and AI-written minutes (Gemini by default, swappable) are generated when the meeting ends. Both can be downloaded by the host and attendees.
+- **Recording:** Meetings on LiveKit are recorded to a private Amazon S3 bucket, with the translated voices on a separate audio channel from people's real voices.
 
 ---
 
@@ -203,7 +207,7 @@ Backend ──HTTPS─▶ LiveKit RoomService             (host: remove / mute /
 LiveKit ──HTTPS─▶ POST /api/livekit/webhook       (participant_joined / left, room_finished)
 ```
 
-The token is the single security gate. `backend/services/livekitService.js` is the only module that reads `LIVEKIT_API_SECRET`; it mints a token that is valid for **10 minutes**, scoped to **one room**, carries `identity = the authenticated user's id` and `metadata = { role }` derived from `Meeting.hostId`, and sets **`roomAdmin: false`** so a leaked token can never kick or mute anyone. Host actions therefore go through our REST API, which re-checks `requireHost` before calling LiveKit.
+The token is the single security gate. `backend/services/livekitService.js` is the only module that reads `LIVEKIT_API_SECRET`; it mints a token that is valid for **180 seconds** (just long enough to connect; LiveKit has no token revocation), scoped to **one room**, carries `identity = the authenticated user's id` and `metadata = { role }` derived from `Meeting.hostId`, and sets **`roomAdmin: false`** so a leaked token can never kick or mute anyone. Host actions therefore go through our REST API, which re-checks `requireHost` before calling LiveKit.
 
 Because a token is only issued for a meeting that exists in MongoDB and is not ended, locked or banned, **an arbitrary code can never bring a room into being** — LiveKit's own lazy room creation is unreachable without a token.
 
@@ -279,6 +283,7 @@ IntelliMeet/
 │   ├── utils/        # ApiError (with codes), meetingId generator, JWT, NodeMailer templates
 │   ├── validators/   # express-validator chains
 │   └── server.js     # Entry point, Express setup, and authenticated Socket.io signaling
+├── agent/            # Server-side LiveKit translation agent: translated voices + transcript capture
 └── frontend/
     ├── src/
     │   ├── assets/     # Static images and icons
@@ -328,6 +333,30 @@ MEETING_RECORDINGS_S3_ACCESS_KEY=AKIAxxxxxxxxxxxx
 MEETING_RECORDINGS_S3_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
 MEETING_RECORDINGS_S3_SESSION_TOKEN=
 ```
+**AI translation, transcripts and minutes (optional)** — also in `backend/.env`:
+```env
+AWS_REGION=ap-southeast-2        # AWS Transcribe, Translate, and Polly
+AWS_ACCESS_KEY_ID=...            # local development only; prefer an IAM role in AWS
+AWS_SECRET_ACCESS_KEY=...
+AWS_SESSION_TOKEN=               # only for temporary credentials
+AGENT_AUTOSTART=true            # backend starts one translation agent per active meeting
+AGENT_INTERNAL_SECRET=...       # long random string; the agent uses it to save transcript sentences
+MINUTES_PROVIDER=gemini         # or none
+GEMINI_API_KEY=...              # free key from aistudio.google.com
+GEMINI_MODEL=gemini-3.8-flash   # check the current Flash model name in AI Studio
+TRUST_PROXY=loopback            # default in production: Nginx on the same server
+```
+The AWS SDK uses its standard credential provider chain. Never commit AWS
+credentials or expose them to the frontend. Run `npm install` in `agent/` as
+well when using the agent. See `agent/README.md`.
+
+When transcription is enabled, sentence-level records are stored in
+`TranscriptSegment`. After the meeting ends, the backend also upserts one
+formatted, chronological document per meeting in the MongoDB `transcripts`
+collection. Meeting minutes are stored separately in `MeetingMinutes`; if the
+minutes provider or API key is missing, the minutes document records `FAILED`
+and the full transcript is still saved.
+
 A ready-to-copy template lives at `backend/.env.example`. `MONGODB_URI`, `JWT_SECRET` and `GOOGLE_CLIENT_ID` are required; the server refuses to start without them.
 
 **Enabling LiveKit.** Create a project at [LiveKit Cloud](https://cloud.livekit.io) (free tier is enough for an FYP) or run `livekit-server --dev` locally, then set the three variables above and restart the backend. `GET /api/health` reports `"media": "livekit"` once it is active, and the meeting room switches over automatically — there is no frontend configuration, because the client receives the server URL inside its token response. To receive lifecycle events, point a LiveKit webhook at `https://<your-backend>/api/livekit/webhook`.
@@ -347,14 +376,17 @@ separate authenticated download endpoint when playback is needed.
 VITE_API_URL=http://localhost:3001/api
 VITE_GOOGLE_CLIENT_ID=your_google_oauth_client_id
 ```
+For a production build, set `VITE_API_URL` to the deployed API (e.g. `https://api.yourdomain.com/api`) before `npm run build`. Without it the app calls `/api` on its own domain, which is right only when Nginx serves the app and proxies `/api`; the build prints a warning.
 
 ### Running the Tests
 
 ```bash
-cd backend && npm test
+cd backend && npm test        # unit + integration
+cd agent && npm test          # translation agent (AWS/LiveKit calls are stubbed)
+cd frontend && npm test       # Vitest + jsdom
 ```
 
-99 tests across 7 files, built on Node's built-in runner with **no extra dependencies to install**. They mount the real Express app on an ephemeral port, so the whole middleware chain (auth, validators, rate limits, error handler) is exercised. LiveKit is stubbed, so the suite runs offline and uses none of your project quota. Fixtures use `@test.invalid` emails and are removed afterwards, so it is safe against your development database.
+The backend has about 600 tests (unit tests need no database; integration tests use the database in `backend/.env`), the agent about 70 and the frontend about 180. Backend and agent tests use Node's built-in runner with **no extra dependencies to install**. They mount the real Express app on an ephemeral port, so the whole middleware chain (auth, validators, rate limits, error handler) is exercised. LiveKit is stubbed, so the suite runs offline and uses none of your project quota. Fixtures use `@test.invalid` emails and are removed afterwards, so it is safe against your development database.
 
 ### Troubleshooting
 
@@ -417,15 +449,18 @@ Use this to hold a real meeting between, say, a laptop and a phone on the same n
 - *No camera/mic on the other device* — you opened `http://` instead of `https://`, or skipped the certificate step.
 - *Invite link doesn't work on the other device* — copy the link while viewing the **Network** address, not `localhost`. Links are built from the address you are currently on.
 - *Google sign-in fails on the other device* — Google OAuth only accepts registered origins, and it does not allow raw IP addresses. Use email and password sign-in on the second device.
-- Both devices need internet access: media goes through LiveKit Cloud and the AI features through Azure.
+- Both devices need internet access: media goes through LiveKit Cloud and AI translation uses AWS services.
 
 Plain `npm run dev` is unchanged: `http://localhost:5173`, this machine only.
 
 ## 12. Known Limitations & Future Improvements
 
-- **Two media layers ship side by side.** With LiveKit configured, media flows through an SFU with built-in TURN, simulcast, automatic reconnection and server-enforced mute/removal. Without it, the app falls back to the original peer-to-peer mesh (`MeshMeetingRoom.tsx` + Socket.IO signalling), which relies on a public STUN server only, scales poorly past ~4 participants, and may fail entirely behind symmetric NAT or strict campus firewalls. Once LiveKit is verified in your environment, delete `MeshMeetingRoom.tsx`, `hooks/useMeetingConnection.ts`, `lib/socket.ts` and the Socket.IO block in `server.js`.
+- **Two media layers ship side by side.** With LiveKit configured, media flows through an SFU with built-in TURN, simulcast, automatic reconnection and server-enforced mute/removal. Without it, the app falls back to the original peer-to-peer mesh (`MeshMeetingRoom.tsx` + Socket.IO signalling), which uses a public STUN server (plus a TURN relay if `VITE_TURN_URLS` is set) and scales poorly past ~4 participants. Production builds only use this fallback with TURN configured or `VITE_ALLOW_MESH_FALLBACK=true`; otherwise they show "media server not set up". Once LiveKit is verified in your environment, delete `MeshMeetingRoom.tsx`, `hooks/useMeetingConnection.ts`, `lib/socket.ts` and the Socket.IO block in `server.js`.
 - **Host mute on the mesh is advisory:** `force-media` asks the target's client to mute itself. On LiveKit the same host action is a server-enforced track mute the client cannot ignore.
 - **Presence is single-instance:** live participant lists (mesh) live in process memory, so that path runs as one backend instance. Meetings themselves are persistent and survive restarts, and LiveKit keeps its own presence.
 - **Chat is session-scoped:** messages travel over LiveKit data messages (or Socket.IO on the mesh) and are not stored in MongoDB, so late joiners do not see earlier messages. This matches Google Meet.
 - **Mobile layout is verified but not device-tested:** every route was measured at 375x812 and 768x1024 with no horizontal overflow, and the meeting room, dashboard drawer and lobby were exercised at phone width. Camera capture is blocked in the automated browser, so video tiles were checked with the camera-off placeholder rather than a live stream — worth one pass on a real handset before a demo. Details in `docs/CORE_MEETING_GAP_ANALYSIS.md`.
-- **Not yet built:** waiting-room admission, co-host, and recording. See `docs/CORE_MEETING_GAP_ANALYSIS.md`. (Lobby device pickers, mid-call device switching and the Rejoin flow are implemented.)
+- **Single backend instance:** live mesh presence, rate-limit counters and the list of running translation agents are kept in memory, so run one backend process (at most `AGENT_MAX_ROOMS` agents, default 5).
+- **Echo without headphones (browser translation):** a sentence spoken entirely while a translation is playing through the speakers cannot be told apart from echo, so it is not translated. Headphones avoid it; the server-side agent is not affected.
+- **Free-tier AI:** Gemini's free tier may use prompts to improve Google's products; do not transcribe confidential meetings with it. Minutes are text downloads (`.txt`); DOCX/PDF export is not built.
+- **Not yet built:** waiting-room admission and co-host. See `docs/CORE_MEETING_GAP_ANALYSIS.md`. (Lobby device pickers, mid-call device switching, the Rejoin flow, recording, transcripts and minutes are implemented.)

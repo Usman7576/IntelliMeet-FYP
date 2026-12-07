@@ -19,6 +19,7 @@
 
 const meetingService = require('../services/meetingService');
 const livekitService = require('../services/livekitService');
+const agentDispatcher = require('../services/agentDispatcher');
 const User = require('../models/User');
 
 const handleWebhook = async (req, res) => {
@@ -63,6 +64,10 @@ const handleWebhook = async (req, res) => {
           break;
         }
 
+        // The translation agent is not a person: it must not appear in the
+        // join history or be looked up as a user.
+        if (agentDispatcher.isAgentIdentity(identity)) break;
+
         // Defence in depth. Removing someone disconnects them but does not
         // invalidate the token they already hold, and LiveKit has no
         // revocation list. If a banned user reconnects with a cached token,
@@ -85,7 +90,9 @@ const handleWebhook = async (req, res) => {
 
       case 'participant_left': {
         const identity = event.participant?.identity;
-        if (identity) await meetingService.recordLeave(meeting, identity);
+        if (identity && !agentDispatcher.isAgentIdentity(identity)) {
+          await meetingService.recordLeave(meeting, identity);
+        }
         break;
       }
 
@@ -97,7 +104,11 @@ const handleWebhook = async (req, res) => {
         // someone may have re-joined and LiveKit may have created a fresh
         // room under the same name. Ending the meeting on that stale event
         // would kick out people who are actively in the call.
-        const live = await livekitService.listParticipants(roomName);
+        // Only people count: a translation agent still connected does not
+        // keep a finished meeting alive.
+        const live = (await livekitService.listParticipants(roomName)).filter(
+          (p) => !agentDispatcher.isAgentIdentity(p?.identity)
+        );
         if (live.length > 0) {
           console.log(
             `[LiveKit webhook] ignoring stale room_finished for ${roomName}: ${live.length} participant(s) currently connected`

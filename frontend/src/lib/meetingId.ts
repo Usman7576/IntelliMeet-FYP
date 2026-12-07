@@ -10,10 +10,18 @@ export const MEETING_ID_PATTERN = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/
  *   abc-defg-hij · abcdefghij · ABC DEFG HIJ · https://host/meet/abc-defg-hij
  */
 export function normalizeMeetingId(raw: string | null | undefined): string | null {
-  if (!raw) return null
+  if (typeof raw !== 'string' || !raw) return null
   let s = raw.trim()
-  const urlMatch = s.match(/([a-z]{3}-[a-z]{4}-[a-z]{3})/i)
-  if (urlMatch) s = urlMatch[1]
+  // Pull the code out of a pasted link, but ONLY when the input looks like
+  // one. Searching every input for the pattern would trim a typo such as
+  // 'abc-defg-hijk' into a different, real code and send the user into a
+  // stranger's meeting instead of showing "that code doesn't exist".
+  if (s.includes('/')) {
+    const path = s.split(/[?#]/)[0]
+    const hyphenated = path.match(/([a-z]{3}-[a-z]{4}-[a-z]{3})(?![a-z-])/i)
+    s = hyphenated ? hyphenated[1] : path.split('/').filter(Boolean).pop() || ''
+  }
+  // Anything else must be exactly ten letters in its entirety.
   const letters = s.toLowerCase().replace(/[^a-z]/g, '')
   if (letters.length !== 10) return null
   return `${letters.slice(0, 3)}-${letters.slice(3, 7)}-${letters.slice(7)}`

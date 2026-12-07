@@ -13,6 +13,8 @@ const User = require('../models/User');
 const ApiError = require('../utils/ApiError');
 const { generateMeetingId } = require('../utils/meetingId');
 const livekitService = require('./livekitService');
+const agentDispatcher = require('./agentDispatcher');
+const minutesService = require('./minutesService');
 
 const MAX_ID_ATTEMPTS = 5;
 const MAX_INVITEES = 100;
@@ -41,7 +43,7 @@ const joinWindow = (meeting) => {
  */
 const createMeeting = async ({
   hostId, title, scheduledFor, durationMinutes, joinWindowMinutes, timezone, inviteeIds, inviteeEmails,
-  reminders, sourceLanguage, targetLanguage,
+  reminders, sourceLanguage, targetLanguage, transcriptEnabled, transcriptLanguage,
 }) => {
   const invitees = await normalizeInvitees(hostId, { inviteeIds, inviteeEmails });
   for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt += 1) {
@@ -60,7 +62,11 @@ const createMeeting = async ({
         invitees,
         reminders: normalizeReminders(reminders),
         sourceLanguage: sourceLanguage || 'en',
-        targetLanguage: targetLanguage || 'zh',
+        targetLanguage: targetLanguage || 'en',
+        transcript: {
+          enabled: transcriptEnabled === true,
+          language: transcriptEnabled === true ? transcriptLanguage || sourceLanguage || 'en' : null,
+        },
       });
       return meeting;
     } catch (err) {
@@ -147,6 +153,10 @@ const normalizeInvitees = async (hostId, { inviteeIds = [], inviteeEmails = [] }
   });
 };
 
+/** The language the transcript is stored in: the host's choice, else the meeting default. */
+const transcriptLanguageOf = (meeting) =>
+  meeting.transcript?.language || meeting.sourceLanguage || 'en';
+
 /** Find by public code, with the host's name populated. Returns null if absent. */
 const findByMeetingId = (meetingId) =>
   Meeting.findOne({ meetingId }).populate('hostId', 'fullName');
@@ -205,7 +215,10 @@ const endMeeting = async (meeting, reason = 'HOST_ENDED') => {
   meeting.endedAt = new Date();
   meeting.endedReason = reason;
   await meeting.save();
+  agentDispatcher.stopAgent(meeting.roomName);
   await stopMeetingRecording(meeting);
+  // Minutes are written in the background once the last sentences are in.
+  minutesService.scheduleForMeeting(meeting);
   return meeting;
 };
 
@@ -500,6 +513,10 @@ const toPublic = (meeting, viewerId) => {
     })),
     sourceLanguage: meeting.sourceLanguage,
     targetLanguage: meeting.targetLanguage,
+    transcript: {
+      enabled: !!meeting.transcript?.enabled,
+      language: meeting.transcript?.enabled ? transcriptLanguageOf(meeting) : null,
+    },
     startedAt: meeting.startedAt,
     endedAt: meeting.endedAt,
     createdAt: meeting.createdAt,
@@ -524,4 +541,5 @@ module.exports = {
   expireOverdueMeetings,
   notificationRecipients,
   joinWindow,
+  transcriptLanguageOf,
 };

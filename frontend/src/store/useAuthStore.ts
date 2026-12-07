@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { isTokenExpired } from '@/lib/jwt'
+import { getLanguage } from '@/lib/languages'
 
 /**
  * User interface matching the backend User model.
@@ -95,8 +96,8 @@ export function mapBackendUser(backendUser: {
     phoneNumber: backendUser.phoneNumber,
     avatarUrl: backendUser.profilePicture || null,
     preferences: {
-      sourceLanguage: backendUser.preferences?.spokenLanguage || 'en',
-      targetLanguage: backendUser.preferences?.listeningLanguage || 'en',
+      sourceLanguage: getLanguage(backendUser.preferences?.spokenLanguage).code,
+      targetLanguage: getLanguage(backendUser.preferences?.listeningLanguage).code,
     },
   }
 }

@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch-path=./app.js --watch-path=./server.js --watch-path=./config --watch-path=./controllers --watch-path=./middleware --watch-path=./models --watch-path=./routes --watch-path=./services --watch-path=./utils --watch-path=./validators server.js",
-    "test": "node --test \"tests/**/*.test.js\""
+    "test": "node --test \"tests/**/*.test.js\"",
+    "test:unit": "node --test --test-timeout=20000 \"tests/unit/**/*.test.js\"",
+    "test:integration": "node --test \"tests/*.test.js\""
   },
   "keywords": [
     "intellimeet",
@@ -19,10 +21,11 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@aws-sdk/client-translate": "^3.1185.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.6",
     "disposable-email-domains-js": "^1.26.0",
-    "dotenv": "^16.4.7",
+    "dotenv": "^16.6.1",
     "express": "^5.2.1",
     "express-rate-limit": "^7.5.0",
     "express-validator": "^7.2.1",
@@ -34,5 +37,8 @@
     "mongoose": "^8.14.1",
     "nodemailer": "^10.0.15",
     "socket.io": "^4.8.3"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

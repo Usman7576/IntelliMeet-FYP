@@ -1,24 +1,19 @@
 /**
- * ============================================================
- * Translation Service
- * ============================================================
- * One interface — translateText(text, sourceCode, targetCode) — over whichever
- * provider this deployment is configured for. Callers never learn which one.
- *
- * Provider selection is by credential, not by a separate setting, so there is
- * no way to configure a provider you do not have a key for:
- *   1. Azure Translator   (AZURE_TRANSLATOR_KEY)  — preferred: same vendor and
- *                                                   region as Azure Speech.
- *   2. Google Cloud       (GOOGLE_TRANSLATE_API_KEY)
- *
- * The API key stays here, on the server. The browser only ever sees the
- * translated string.
- * ============================================================
+ * Translation service backed by AWS Translate, with Google as an optional
+ * fallback. AWS credentials are resolved by the SDK's default credential chain
+ * and never leave the server.
  */
 
+const {
+  TranslateClient,
+  TranslateTextCommand,
+  ListLanguagesCommand,
+} = require('@aws-sdk/client-translate');
 const config = require('../config/environment');
 const ApiError = require('../utils/ApiError');
-const { getLanguage } = require('../config/languages');
+const { LANGUAGES, getLanguage } = require('../config/languages');
+
+const client = new TranslateClient({ region: config.AWS_REGION || undefined });
 
 /** A translation is worthless if it arrives after the conversation moved on. */
 const REQUEST_TIMEOUT_MS = 8000;
@@ -28,10 +23,17 @@ const REQUEST_TIMEOUT_MS = 8000;
  * recogniser from turning into an expensive request.
  */
 const MAX_INPUT_CHARS = 1000;
+const LANGUAGE_CACHE_MS = 60 * 60 * 1000;
+let languageCache = null;
+let languageCacheKey = null;
+let languageCacheExpiresAt = 0;
+let languageRequest = null;
+
+const rtlCodes = new Set(['ar', 'arc', 'ckb', 'dv', 'fa', 'he', 'ku', 'ps', 'ur', 'yi']);
 
 /** Which provider this deployment will use, or null when none is configured. */
 const provider = () => {
-  if (config.AZURE_TRANSLATOR_KEY && config.AZURE_TRANSLATOR_REGION) return 'azure';
+  if (config.AWS_REGION) return 'aws';
   if (config.GOOGLE_TRANSLATE_API_KEY) return 'google';
   return null;
 };
@@ -39,12 +41,108 @@ const provider = () => {
 /** True when some translation provider is usable. */
 const isConfigured = () => provider() !== null;
 
+const staticLanguages = () =>
+  LANGUAGES.map(({ code, label, rtl, speech, voice, translator }) => ({
+    code,
+    label,
+    rtl,
+    sourceSupported: true,
+    targetSupported: true,
+    transcriptionSupported: Boolean(speech),
+    speechSynthesisSupported: Boolean(voice),
+    translator,
+  }));
+
+/** AWS Translate's catalog is deployment-specific; cache it to avoid a call on every page load. */
+const getSupportedLanguages = async () => {
+  if (provider() !== 'aws') return staticLanguages();
+
+  const cacheKey = config.AWS_REGION || '';
+  if (languageCache && languageCacheKey === cacheKey && Date.now() < languageCacheExpiresAt) {
+    return languageCache;
+  }
+  if (languageRequest && languageCacheKey === cacheKey) return languageRequest;
+
+  languageCacheKey = cacheKey;
+  languageRequest = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const awsLanguages = [];
+      let nextToken;
+      do {
+        const response = await client.send(
+          new ListLanguagesCommand({
+            DisplayLanguageCode: 'en',
+            ...(nextToken ? { NextToken: nextToken } : {}),
+          }),
+          { abortSignal: controller.signal }
+        );
+        awsLanguages.push(...(response.Languages || []));
+        nextToken = response.NextToken;
+      } while (nextToken);
+
+      const knownLanguages = new Map(
+        LANGUAGES.map((language) => [language.code.toLowerCase(), language])
+      );
+      const languages = awsLanguages
+        .filter((language) => language.LanguageCode && language.LanguageName)
+        .map((language) => {
+          const code = language.LanguageCode;
+          const known = knownLanguages.get(code.toLowerCase());
+          return {
+            code,
+            label: language.LanguageName,
+            rtl: known?.rtl ?? rtlCodes.has(code.split('-')[0].toLowerCase()),
+            sourceSupported: true,
+            targetSupported: true,
+            transcriptionSupported: Boolean(known?.speech),
+            speechSynthesisSupported: Boolean(known?.voice),
+            translator: code,
+          };
+        })
+        .sort((a, b) => a.label.localeCompare(b.label));
+
+      if (!languages.length) throw unavailable();
+      languageCache = languages;
+      languageCacheExpiresAt = Date.now() + LANGUAGE_CACHE_MS;
+      return languages;
+    } catch (err) {
+      if (err && err.code === 'TRANSLATION_UNAVAILABLE') throw err;
+      console.error(`[AI] AWS Translate language lookup failed: ${err && err.name ? err.name : 'unknown error'}`);
+      throw unavailable();
+    } finally {
+      clearTimeout(timer);
+      languageRequest = null;
+    }
+  })();
+  return languageRequest;
+};
+
+const isLanguageSupported = async (code, direction = 'target') => {
+  if (typeof code !== 'string') return false;
+  const canonicalCode = getLanguage(code)?.code || code.trim();
+  const language = (await getSupportedLanguages()).find(
+    (candidate) => candidate.code === canonicalCode
+  );
+  return Boolean(language && (direction === 'source' ? language.sourceSupported : language.targetSupported));
+};
+
+const findSupportedLanguage = async (code, direction) => {
+  if (typeof code !== 'string') return null;
+  const canonicalCode = getLanguage(code)?.code || code.trim();
+  const language = (await getSupportedLanguages()).find(
+    (candidate) => candidate.code === canonicalCode
+  );
+  if (!language || !(direction === 'source' ? language.sourceSupported : language.targetSupported)) return null;
+  return language;
+};
+
 const notConfigured = () =>
   ApiError.of(
     503,
     'TRANSLATION_NOT_CONFIGURED',
-    'Translation is not configured. Set AZURE_TRANSLATOR_KEY and AZURE_TRANSLATOR_REGION, ' +
-      'or GOOGLE_TRANSLATE_API_KEY.'
+    'Translation is not configured. Set AWS_REGION and AWS credentials, or GOOGLE_TRANSLATE_API_KEY.'
   );
 
 /** Shared failure for anything that goes wrong at the provider. */
@@ -64,31 +162,28 @@ const fetchWithTimeout = async (url, options) => {
   }
 };
 
-/** Azure Translator: POST /translate?api-version=3.0&from=..&to=.. */
-const translateWithAzure = async (text, from, to) => {
-  const url =
-    `${config.AZURE_TRANSLATOR_ENDPOINT.replace(/\/$/, '')}/translate` +
-    `?api-version=3.0&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
-
-  const response = await fetchWithTimeout(url, {
-    method: 'POST',
-    headers: {
-      'Ocp-Apim-Subscription-Key': config.AZURE_TRANSLATOR_KEY,
-      'Ocp-Apim-Subscription-Region': config.AZURE_TRANSLATOR_REGION,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify([{ Text: text }]),
-  });
-
-  if (!response.ok) {
-    console.error(`[AI] Azure Translator failed with HTTP ${response.status}`);
+/** AWS Translate SDK call with a hard deadline. */
+const translateWithAws = async (text, from, to) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await client.send(
+      new TranslateTextCommand({
+        Text: text,
+        SourceLanguageCode: from,
+        TargetLanguageCode: to,
+      }),
+      { abortSignal: controller.signal }
+    );
+    if (typeof response.TranslatedText !== 'string') throw unavailable();
+    return response.TranslatedText;
+  } catch (err) {
+    if (err && err.code === 'TRANSLATION_UNAVAILABLE') throw err;
+    console.error(`[AI] AWS Translate failed: ${err && err.name ? err.name : 'unknown error'}`);
     throw unavailable();
+  } finally {
+    clearTimeout(timer);
   }
-
-  const data = await response.json().catch(() => null);
-  const translated = data?.[0]?.translations?.[0]?.text;
-  if (typeof translated !== 'string') throw unavailable();
-  return translated;
 };
 
 /** Google Cloud Translation v2, key as a query parameter. */
@@ -138,8 +233,14 @@ const translateText = async (text, sourceCode, targetCode) => {
     );
   }
 
-  const source = getLanguage(sourceCode);
-  const target = getLanguage(targetCode);
+  const knownSource = getLanguage(sourceCode);
+  const knownTarget = getLanguage(targetCode);
+  if (knownSource && knownTarget && knownSource.code === knownTarget.code) return text;
+
+  const [source, target] = await Promise.all([
+    findSupportedLanguage(sourceCode, 'source'),
+    findSupportedLanguage(targetCode, 'target'),
+  ]);
   if (!source || !target) {
     throw ApiError.of(400, 'LANGUAGE_UNSUPPORTED', 'That language is not supported.');
   }
@@ -148,8 +249,24 @@ const translateText = async (text, sourceCode, targetCode) => {
   // input. Short-circuit so callers do not have to special-case it.
   if (source.code === target.code) return text;
 
-  const translate = which === 'azure' ? translateWithAzure : translateWithGoogle;
+  const translate = which === 'aws' ? translateWithAws : translateWithGoogle;
   return translate(text.trim(), source.translator, target.translator);
 };
 
-module.exports = { isConfigured, translateText, provider, MAX_INPUT_CHARS };
+const clearLanguageCache = () => {
+  languageCache = null;
+  languageCacheKey = null;
+  languageCacheExpiresAt = 0;
+  languageRequest = null;
+};
+
+module.exports = {
+  isConfigured,
+  translateText,
+  provider,
+  getSupportedLanguages,
+  isLanguageSupported,
+  MAX_INPUT_CHARS,
+  _client: client,
+  _clearLanguageCache: clearLanguageCache,
+};

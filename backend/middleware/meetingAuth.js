@@ -47,6 +47,21 @@ const requireHost = (req, _res, next) => {
 };
 
 /**
+ * 403 unless req.user is the host or was in the meeting (join history).
+ * Guards the transcript and minutes, which are a record of what was said.
+ */
+const requireAttendee = (req, _res, next) => {
+  const meeting = req.meeting;
+  const userId = req.user && String(req.user._id);
+  const attended =
+    meeting && userId && (meeting.participants || []).some((p) => String(p.userId) === userId);
+  if (!meeting || !userId || (!meeting.isHostUser(userId) && !attended)) {
+    return next(ApiError.of(403, 'NOT_ATTENDEE', 'Only the host and people who attended can see this.'));
+  }
+  next();
+};
+
+/**
  * Validate the :identity path parameter on host actions.
  *
  * A participant's LiveKit identity is always the user's MongoDB id, because
@@ -63,4 +78,4 @@ const participantIdentityParam = (req, _res, next) => {
   next();
 };
 
-module.exports = { meetingIdParam, loadMeeting, requireHost, participantIdentityParam };
+module.exports = { meetingIdParam, loadMeeting, requireHost, requireAttendee, participantIdentityParam };

@@ -5,8 +5,8 @@
  * For every human speaker it:
  *   1. subscribes to that speaker's RAW microphone track (never mutes it),
  *   2. reads it as 16 kHz mono PCM,
- *   3. runs ONE recogniser for that speaker, translating into every language a
- *      listener currently wants,
+ *   3. runs ONE AWS Transcribe stream for that speaker, then translates each
+ *      completed utterance into the languages listeners currently want,
  *   4. speaks each translation through a warm, STREAMING voice and publishes it
  *      as `translation:{speakerIdentity}:{lang}`.
  *
@@ -19,12 +19,10 @@
  * Each speaker is recognised in their OWN `speak` language.
  *
  * LATENCY DESIGN (see translator.js for the measurements)
- *   - One recogniser per speaker; languages are added and removed on the RUNNING
- *     session, so a new listener language costs no new recognition session.
- *   - Audio is streamed chunk by chunk from a pre-connected synthesiser, so a
- *     long sentence starts playing as soon as its first chunk exists.
- *   - A silence pump keeps Azure fed while the speaker is quiet, so phrases close
- *     on time instead of stalling.
+ *   - One streaming recogniser per speaker; AWS Translate runs only for requested
+ *     target languages.
+ *   - Polly audio is streamed to LiveKit as it arrives.
+ *   - Urdu remains text-translatable but has no AWS Transcribe or Polly voice.
  * ============================================================
  */
 
@@ -41,14 +39,25 @@ const {
 } = require('@livekit/rtc-node');
 
 const config = require('./config');
-const { isSupported } = require('./languages');
-const { createSpeakerRecognizer, createStreamingVoice, SAMPLE_RATE } = require('./translator');
+const {
+  SUPPORTED_CODES,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+} = require('./languages');
+const {
+  createSpeakerRecognizer,
+  createStreamingVoice,
+  translateText,
+  SAMPLE_RATE,
+} = require('./translator');
+const { SpeechGate } = require('./speechGate');
 
 /** 10 ms frames, the cadence the rtc-node tests themselves use. */
 const FRAME_SAMPLES = SAMPLE_RATE / 100;
 
 /** Must match frontend/src/hooks/useAiTranslation.ts AI_PRESENCE_TOPIC. */
 const PRESENCE_TOPIC = 'ai-presence';
+const TRANSCRIPT_TOPIC = 'transcript';
 
 /**
  * Presence older than this is ignored. Clients heartbeat every 10 s, so this is
@@ -60,10 +69,8 @@ const PRESENCE_STALE_MS = 25_000;
 const SWEEP_MS = 10_000;
 
 /**
- * SILENCE PUMP. Azure's push stream must be fed CONTINUOUSLY: when input stops,
- * recognition stalls instead of closing the phrase. LiveKit stops delivering
- * frames while a speaker is quiet, so without this a translation was measured
- * arriving 20-28 s late. If no frame arrived for this long, feed silence.
+ * Keep the PCM stream active across quiet stretches so Transcribe can finalize
+ * the current utterance instead of waiting indefinitely for another audio frame.
  */
 const PUMP_INTERVAL_MS = 100;
 const PUMP_IDLE_MS = 150;
@@ -76,10 +83,27 @@ const stamp = () => new Date().toISOString().slice(11, 23);
 const trackNameFor = (identity, lang) => `translation:${identity}:${lang}`;
 
 class RoomAgent {
-  constructor() {
+  /**
+   * @param {object}   [opts]
+   * @param {Function} [opts.onIdle] Called once, with a reason, when the agent
+   *        should leave: the room has had no people for EMPTY_ROOM_GRACE_MS,
+   *        or the room itself was closed. The caller shuts the process down.
+   */
+  constructor({ onIdle, onTranscript } = {}) {
     this.room = new Room();
+    this.onIdle = typeof onIdle === 'function' ? onIdle : null;
+    /** Receives one record per finished sentence while transcription is on. */
+    this.onTranscript = typeof onTranscript === 'function' ? onTranscript : null;
+    /** Set from the backend: { enabled, language }. */
+    this.transcript = { enabled: false, language: null };
+    this.supportedLanguageCodes = new Set(SUPPORTED_CODES);
+    this.sentenceCounter = 0;
+    this.emptyTimer = null;
+    this.idleReported = false;
     /** identity -> speaker recogniser (one per speaker) */
     this.recognizers = new Map();
+    /** identity -> serial queue of final utterances */
+    this.finalQueues = new Map();
     /** `${identity}:${lang}` -> { voice, source, track, lang, audio } */
     this.pipelines = new Map();
     /** identity -> AudioStream */
@@ -96,6 +120,43 @@ class RoomAgent {
 
   isAgent(identity) {
     return typeof identity === 'string' && identity.startsWith(config.AGENT_IDENTITY);
+  }
+
+  /** People (not agents) currently in the room, optionally ignoring one who is leaving. */
+  humanCount(leavingIdentity = null) {
+    const participants = this.room.remoteParticipants;
+    if (!participants || typeof participants.values !== 'function') return 0;
+    let count = 0;
+    for (const p of participants.values()) {
+      if (!p || this.isAgent(p.identity) || p.identity === leavingIdentity) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  /** Leave soon if nobody is here; cancel that if somebody is. */
+  checkOccupancy(leavingIdentity = null) {
+    if (this.stopping || this.idleReported) return;
+    if (this.humanCount(leavingIdentity) > 0) {
+      if (this.emptyTimer) {
+        clearTimeout(this.emptyTimer);
+        this.emptyTimer = null;
+      }
+      return;
+    }
+    if (this.emptyTimer) return;
+    this.emptyTimer = setTimeout(() => {
+      this.emptyTimer = null;
+      if (this.humanCount() === 0) this.reportIdle('room empty');
+    }, config.EMPTY_ROOM_GRACE_MS);
+    if (typeof this.emptyTimer.unref === 'function') this.emptyTimer.unref();
+  }
+
+  reportIdle(reason) {
+    if (this.idleReported || this.stopping) return;
+    this.idleReported = true;
+    console.log(`[agent] ${stamp()} leaving: ${reason}`);
+    if (this.onIdle) this.onIdle(reason);
   }
 
   async connect(url, token) {
@@ -115,9 +176,12 @@ class RoomAgent {
       this.onPresence(participant.identity, payload);
     });
 
+    this.room.on(RoomEvent.ParticipantConnected, () => this.checkOccupancy());
+
     this.room.on(RoomEvent.ParticipantDisconnected, (participant) => {
       this.presence.delete(participant.identity);
       void this.detachSpeaker(participant.identity).then(() => this.scheduleReconcile('leave'));
+      this.checkOccupancy(participant.identity);
     });
 
     this.room.on(RoomEvent.TrackUnsubscribed, (_track, publication, participant) => {
@@ -126,13 +190,21 @@ class RoomAgent {
       void this.detachSpeaker(participant.identity);
     });
 
-    this.room.on(RoomEvent.Disconnected, () => console.log(`[agent] ${stamp()} disconnected`));
+    // The room was closed under us (host ended it, or the agent was removed):
+    // there is nothing left to serve.
+    this.room.on(RoomEvent.Disconnected, () => {
+      console.log(`[agent] ${stamp()} disconnected`);
+      this.reportIdle('disconnected from room');
+    });
 
     // autoSubscribe and dynacast are non-optional in this SDK's RoomOptions.
     await this.room.connect(url, token, { autoSubscribe: true, dynacast: false });
     console.log(`[agent] ${stamp()} connected to "${config.ROOM_NAME}" as "${config.AGENT_IDENTITY}"`);
 
     this.sweepTimer = setInterval(() => this.scheduleReconcile('sweep'), SWEEP_MS);
+    // The backend starts the agent when someone asks to join, so the room may
+    // still be empty here. Start the grace clock now; a connect cancels it.
+    this.checkOccupancy();
   }
 
   onPresence(identity, payload) {
@@ -163,24 +235,67 @@ class RoomAgent {
     }
   }
 
+  /**
+   * Turn transcription on/off, or change its language. While on, EVERY
+   * speaker is recognised (even if no listener has AI on), and each
+   * sentence is also translated into the transcript language.
+   */
+  setTranscript({ enabled, language } = {}) {
+    const next = {
+      enabled: enabled === true && this.isLanguageSupported(language),
+      language: enabled === true && this.isLanguageSupported(language) ? language : null,
+    };
+    if (next.enabled === this.transcript.enabled && next.language === this.transcript.language) return;
+    this.transcript = next;
+    console.log(
+      `[agent] ${stamp()} transcript ${next.enabled ? `ON (${next.language})` : 'OFF'}`
+    );
+    this.scheduleReconcile('transcript');
+  }
+
+  setSupportedLanguages(codes = []) {
+    const supported = new Set([
+      ...SUPPORTED_CODES,
+      ...(Array.isArray(codes) ? codes.filter((code) => typeof code === 'string') : []),
+    ]);
+    if (
+      supported.size === this.supportedLanguageCodes.size &&
+      [...supported].every((code) => this.supportedLanguageCodes.has(code))
+    ) return;
+    this.supportedLanguageCodes = supported;
+    this.scheduleReconcile('language-catalog');
+  }
+
+  isLanguageSupported(code) {
+    return typeof code === 'string' && this.supportedLanguageCodes.has(code);
+  }
+
+  /** Text translations requested by listeners, plus the optional transcript language. */
+  translationTargetsFor(speakerIdentity, listenerLanguages) {
+    const targets = new Set(listenerLanguages);
+    const { enabled, language } = this.transcript;
+    if (enabled && language !== this.speakLanguageOf(speakerIdentity)) targets.add(language);
+    return targets;
+  }
+
   /** A participant's recognition language: what THEY speak. */
   speakLanguageOf(identity) {
     const p = this.presence.get(identity);
     const lang = p && p.speak;
-    return lang && isSupported(lang) ? lang : config.SOURCE_LANGUAGE;
+    return lang && this.isLanguageSupported(lang) ? lang : config.SOURCE_LANGUAGE;
   }
 
   /** The languages to produce for one speaker, derived from the OTHER listeners. */
   targetLanguagesFor(speakerIdentity) {
     const speak = this.speakLanguageOf(speakerIdentity);
     const now = Date.now();
-    const wanted = new Set(config.TARGET_LANGUAGES); // opt-in static languages
+    const wanted = new Set(config.TARGET_LANGUAGES);
 
     for (const [identity, p] of this.presence) {
       if (identity === speakerIdentity) continue; // never translate me for me
       if (!p.on) continue; // that listener has AI off
       if (now - p.seen > PRESENCE_STALE_MS) continue; // gone quiet
-      if (p.hear && isSupported(p.hear)) wanted.add(p.hear);
+      if (p.hear && this.isLanguageSupported(p.hear)) wanted.add(p.hear);
     }
 
     wanted.delete(speak); // a no-op pair would just re-read the same words
@@ -190,8 +305,9 @@ class RoomAgent {
   attachSpeaker(track, identity) {
     if (this.streams.has(identity)) return;
 
-    // Ask for exactly the format Azure wants; the native side resamples.
+    // Ask for the format AWS Transcribe Streaming accepts; the native side resamples.
     const stream = new AudioStream(track, { sampleRate: SAMPLE_RATE, numChannels: 1 });
+    const speechGate = new SpeechGate();
     this.streams.set(identity, stream);
     console.log(`[agent] ${stamp()} listening to ${identity}`);
 
@@ -209,18 +325,21 @@ class RoomAgent {
     this.pumps.set(identity, pump);
 
     // AudioStream has NO backpressure — it enqueues every frame unconditionally —
-    // so this loop only ever does a synchronous buffer copy.
+    // so this loop only performs synchronous frame filtering and buffer writes.
     void (async () => {
       try {
         for await (const frame of stream) {
           pump.lastFrameAt = Date.now();
           const recognizer = this.recognizers.get(identity);
           if (!recognizer) continue; // nobody wants this speaker translated yet
-          try {
-            recognizer.write(frame.data);
-          } catch (err) {
-            // One bad write must never kill the whole speaker's stream.
-            console.error(`[agent] ${stamp()} write for ${identity} failed:`, err.message);
+          const speechFrames = speechGate.process(frame.data);
+          for (const speechFrame of speechFrames) {
+            try {
+              recognizer.write(speechFrame);
+            } catch (err) {
+              // One bad write must never kill the whole speaker's stream.
+              console.error(`[agent] ${stamp()} write for ${identity} failed:`, err.message);
+            }
           }
         }
       } catch (err) {
@@ -248,8 +367,17 @@ class RoomAgent {
   async reconcile(reason) {
     for (const identity of [...this.streams.keys()]) {
       const speak = this.speakLanguageOf(identity);
+      // `wanted` contains every listener target, including text-only languages.
       const wanted = this.targetLanguagesFor(identity);
+      const transcribing = this.transcript.enabled;
       let recognizer = this.recognizers.get(identity);
+
+      if (!isSpeechRecognitionSupported(speak)) {
+        if (recognizer || this.pipelineKeysFor(identity).length) {
+          await this.releaseSpeaker(identity, 'source language has no AWS Transcribe support');
+        }
+        continue;
+      }
 
       // The recognition language is fixed per session: rebuild on change.
       if (recognizer && recognizer.sourceLanguage !== speak) {
@@ -257,34 +385,31 @@ class RoomAgent {
         recognizer = null;
       }
 
-      // Nobody wants this speaker translated: release everything, so an idle
-      // speaker costs no continuously billed recognition session.
-      if (wanted.size === 0) {
+      // Nobody wants this speaker translated and nothing is being transcribed:
+      // release everything, so an idle speaker costs no continuously billed
+      // recognition session.
+      if (wanted.size === 0 && !transcribing) {
         if (recognizer || this.pipelineKeysFor(identity).length) {
           await this.releaseSpeaker(identity, 'no listener wants a translation');
         }
         continue;
       }
 
-      // Drop languages no listener wants any more.
+      // Drop audio tracks no listener wants any more.
       for (const key of this.pipelineKeysFor(identity)) {
         const { lang } = this.pipelines.get(key);
         if (wanted.has(lang)) continue;
-        if (recognizer) recognizer.removeTarget(lang);
         await this.stopPipeline(key, 'no listener wants it');
       }
 
       // Start the recogniser (if this is the speaker's first wanted language) and
-      // the language voices IN PARALLEL: recognition connecting, each voice
-      // pre-connecting and each track publishing are independent round-trips.
-      // Doing them one after another added their times together.
+      // the requested Polly voices IN PARALLEL: recognition startup and track
+      // publication do not depend on one another.
       let recognizerStarting = null;
       if (!recognizer) {
-        const firstTarget = [...wanted][0];
         recognizer = createSpeakerRecognizer({
           speakerIdentity: identity,
           sourceLanguage: speak,
-          firstTarget,
           onFinal: (event) => this.onFinal(identity, event),
         });
         // Registered now, so the audio loop starts buffering the speaker into
@@ -295,6 +420,7 @@ class RoomAgent {
 
       const voicesStarting = (async () => {
         for (const lang of wanted) {
+          if (!isSpeechSynthesisSupported(lang)) continue;
           if (!this.pipelines.has(`${identity}:${lang}`)) await this.startPipeline(identity, lang, reason);
         }
       })();
@@ -310,19 +436,97 @@ class RoomAgent {
         console.log(`[agent] ${stamp()} recogniser ready for ${identity} (${speak}, ${reason})`);
       }
 
-      // Add new languages to the RUNNING recogniser — no reconnect.
-      for (const lang of wanted) recognizer.addTarget(lang); // no-op if present
     }
   }
 
-  /** Fan a finished sentence out to every language voice for that speaker. */
-  onFinal(identity, { translations, finalAt, speechStartAt }) {
+  /** Translate one final sentence, publish its text, and queue its Polly audio. */
+  onFinal(identity, event) {
+    const previous = this.finalQueues.get(identity) || Promise.resolve();
+    const current = previous
+      .then(() => this.processFinal(identity, event))
+      .catch((err) => console.error(`[agent] ${stamp()} sentence processing failed for ${identity}:`, err.message));
+    this.finalQueues.set(identity, current);
+    return current;
+  }
+
+  async processFinal(identity, { text, finalAt, speechStartAt }) {
+    const original = typeof text === 'string' ? text.trim() : '';
+    if (!original) return;
+
+    const recognizer = this.recognizers.get(identity);
+    const sourceLanguage = (recognizer && recognizer.sourceLanguage) || this.speakLanguageOf(identity);
+    const targets = this.translationTargetsFor(identity, this.targetLanguagesFor(identity));
+    const translations = new Map();
+    await Promise.all([...targets].map(async (targetLanguage) => {
+      try {
+        translations.set(targetLanguage, await translateText(original, sourceLanguage, targetLanguage));
+      } catch (err) {
+        console.error(
+          `[agent] ${stamp()} translation failed for ${identity} (${sourceLanguage}->${targetLanguage}):`,
+          err.message
+        );
+      }
+    }));
+
     for (const key of this.pipelineKeysFor(identity)) {
       const pipeline = this.pipelines.get(key);
-      if (!pipeline || !pipeline.voice) continue;
-      const text = translations.get(pipeline.lang);
-      if (text) pipeline.voice.speak(text, { finalAt, speechStartAt });
+      const translated = pipeline && translations.get(pipeline.lang);
+      if (pipeline && pipeline.voice && translated) pipeline.voice.speak(translated);
     }
+
+    const participant = this.room.remoteParticipants && this.room.remoteParticipants.get(identity);
+    const packet = {
+      speakerIdentity: identity,
+      speakerName: (participant && participant.name) || '',
+      text: original,
+      lang: sourceLanguage,
+      translations: Object.fromEntries(translations),
+    };
+    try {
+      await this.room.localParticipant.publishData(Buffer.from(JSON.stringify(packet)), {
+        reliable: true,
+        topic: TRANSCRIPT_TOPIC,
+      });
+    } catch (err) {
+      console.error(`[agent] ${stamp()} transcript broadcast failed for ${identity}:`, err.message);
+    }
+
+    this.recordSentence(identity, {
+      text: original,
+      translations,
+      finalAt,
+      speechStartAt,
+    });
+  }
+
+  /** Hand one finished sentence to the transcript sink, in the transcript language. */
+  recordSentence(identity, { text, translations, finalAt, speechStartAt }) {
+    const { enabled, language } = this.transcript;
+    const original = typeof text === 'string' ? text.trim() : '';
+    if (!enabled || !this.onTranscript || !original) return;
+
+    const recognizer = this.recognizers.get(identity);
+    const sourceLanguage = (recognizer && recognizer.sourceLanguage) || this.speakLanguageOf(identity);
+    // Same language: the recognised text IS the transcript. Otherwise use the
+    // translation; if AWS Translate did not return one, keep the original and label
+    // it with the language it is actually in.
+    const translated = language === sourceLanguage ? original : translations && translations.get(language);
+    const participant = this.room.remoteParticipants && this.room.remoteParticipants.get(identity);
+    const endedAt = Number.isFinite(finalAt) ? finalAt : Date.now();
+    const startedAt = Number.isFinite(speechStartAt) ? Math.min(speechStartAt, endedAt) : endedAt;
+
+    this.sentenceCounter += 1;
+    this.onTranscript({
+      clientId: `${config.AGENT_IDENTITY}:${identity}:${startedAt}:${this.sentenceCounter}`,
+      speakerId: identity,
+      speakerName: (participant && participant.name) || '',
+      sourceLanguage,
+      originalText: original,
+      language: translated ? language : sourceLanguage,
+      text: translated || original,
+      startedAt: new Date(startedAt).toISOString(),
+      endedAt: new Date(endedAt).toISOString(),
+    });
   }
 
   /** One (speaker x language) output: a streaming voice and its published track. */
@@ -441,14 +645,19 @@ class RoomAgent {
       }
     }
     await this.releaseSpeaker(identity, 'speaker left');
+    await this.finalQueues.get(identity);
+    this.finalQueues.delete(identity);
     if (stream) console.log(`[agent] ${stamp()} stopped listening to ${identity}`);
   }
 
   async shutdown() {
     this.stopping = true;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.emptyTimer) clearTimeout(this.emptyTimer);
+    this.emptyTimer = null;
     await this.reconciling;
     for (const identity of [...this.streams.keys()]) await this.detachSpeaker(identity);
+    await Promise.all(this.finalQueues.values());
     await this.room.disconnect();
   }
 }

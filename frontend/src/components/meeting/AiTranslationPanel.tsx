@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 import { Languages, Volume2, VolumeX, AlertTriangle, Loader2 } from "lucide-react"
-import { LANGUAGES, getLanguage } from "@/lib/languages"
+import { getLanguage, sharedMeetingLanguages } from "@/lib/languages"
+import type { AiConfig } from "@/lib/api"
 import type { TranscriptLine } from "@/hooks/useAiTranslation"
 
 /**
@@ -25,6 +26,9 @@ interface Props {
   available: boolean
   unavailableReason: string | null
   ready: boolean
+  sourceSupported: boolean
+  voiceAvailable: boolean
+  languages: AiConfig["languages"]
   onToggle: () => void
   onVoiceToggle: (on: boolean) => void
   onSourceChange: (code: string) => void
@@ -39,10 +43,13 @@ const selectClass =
 
 export function AiTranslationPanel({
   enabled, voiceEnabled, sourceLang, targetLang, interim, lines, error,
-  isSpeaking, mutedSpeakers, available, unavailableReason, ready,
-  onToggle, onVoiceToggle, onSourceChange, onTargetChange, onClearError,
+  isSpeaking, mutedSpeakers, available, unavailableReason, ready, sourceSupported, voiceAvailable,
+  languages, onToggle, onVoiceToggle, onSourceChange, onTargetChange, onClearError,
 }: Props) {
   const endRef = useRef<HTMLDivElement | null>(null)
+  const sourceLanguages = sharedMeetingLanguages(languages)
+  const targetLanguages = sourceLanguages
+  const targetRtl = languages.find((language) => language.code === targetLang)?.rtl ?? getLanguage(targetLang).rtl
 
   // Keep the newest line in view, matching the chat panel's behaviour.
   useEffect(() => {
@@ -60,7 +67,12 @@ export function AiTranslationPanel({
               AI Translation
             </span>
           </div>
-          <ToggleSwitch checked={enabled} onChange={onToggle} disabled={!available} label="AI translation" />
+          <ToggleSwitch
+            checked={enabled}
+            onChange={onToggle}
+            disabled={!available || (!enabled && !sourceSupported)}
+            label="AI translation"
+          />
         </div>
 
         {!ready ? (
@@ -83,8 +95,8 @@ export function AiTranslationPanel({
               disabled={!available}
               className={selectClass}
             >
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>{l.label}</option>
+              {sourceLanguages.map((l) => (
+                <option key={l.code} value={l.code} disabled={!l.transcriptionSupported}>{l.label}</option>
               ))}
             </select>
           </label>
@@ -99,8 +111,8 @@ export function AiTranslationPanel({
               disabled={!available}
               className={selectClass}
             >
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>{l.label}</option>
+              {targetLanguages.map((l) => (
+                <option key={l.code} value={l.code} disabled={!l.translationSupported}>{l.label}</option>
               ))}
             </select>
           </label>
@@ -122,11 +134,16 @@ export function AiTranslationPanel({
           <ToggleSwitch
             checked={voiceEnabled}
             onChange={() => onVoiceToggle(!voiceEnabled)}
-            disabled={!available}
+            disabled={!available || !voiceAvailable}
             label="Voice translation"
             size="sm"
           />
         </div>
+        {!voiceAvailable ? (
+          <p className="text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
+            AWS Polly does not support voice synthesis for the selected language. Text translation remains available.
+          </p>
+        ) : null}
 
         {/* Makes the routing visible: the listener should know WHY a voice
             sounds synthetic, and that others still hear the original. */}
@@ -135,6 +152,12 @@ export function AiTranslationPanel({
             Hearing the translated voice for {mutedSpeakers.length}
             {mutedSpeakers.length === 1 ? ' speaker' : ' speakers'}. Others still hear the
             original.
+          </p>
+        ) : null}
+
+        {enabled ? (
+          <p className="text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
+            Tip: use headphones. Without them, what you say while a translation is playing may not be translated.
           </p>
         ) : null}
 
@@ -192,7 +215,7 @@ export function AiTranslationPanel({
                     Translation temporarily unavailable.
                   </p>
                 ) : line.translated ? (
-                  <TranslatedText text={line.translated} langCode={targetLangOf(line)} />
+                  <TranslatedText text={line.translated} langCode={targetLangOf(line)} rtl={targetRtl} />
                 ) : null}
               </div>
             )
@@ -208,7 +231,7 @@ export function AiTranslationPanel({
             </p>
             {interim.translation ? (
               <p
-                dir={getLanguage(targetLang).rtl ? "rtl" : "ltr"}
+                dir={targetRtl ? "rtl" : "ltr"}
                 className="mt-1.5 text-[14px] italic leading-relaxed text-[var(--color-text-primary)]/70"
               >
                 {interim.translation}…
@@ -263,12 +286,11 @@ function ToggleSwitch({
  * The translated line is rendered in the LISTENER's language, so its direction
  * comes from that language, not the speaker's.
  */
-function TranslatedText({ text, langCode }: { text: string; langCode: string }) {
-  const lang = getLanguage(langCode)
+function TranslatedText({ text, langCode, rtl }: { text: string; langCode: string; rtl: boolean }) {
   return (
     <p
-      dir={lang.rtl ? "rtl" : "ltr"}
-      lang={lang.speech}
+      dir={rtl ? "rtl" : "ltr"}
+      lang={langCode}
       className="mt-1.5 text-[14px] font-medium leading-relaxed text-[var(--color-text-primary)]"
     >
       {text}

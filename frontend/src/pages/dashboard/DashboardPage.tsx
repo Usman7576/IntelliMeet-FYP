@@ -26,7 +26,6 @@ export function DashboardPage() {
   const [joinId, setJoinId] = useState("")
   const [joinError, setJoinError] = useState("")
   const [isJoining, setIsJoining] = useState(false)
-  const [isStarting, setIsStarting] = useState(false)
   const [meetings, setMeetings] = useState<MeetingDto[]>([])
   const [loadError, setLoadError] = useState("")
 
@@ -61,16 +60,7 @@ export function DashboardPage() {
     }
   }
 
-  const handleStartInstant = async () => {
-    setIsStarting(true)
-    try {
-      const { meeting } = await meetingApi.create({ title: "Instant meeting" })
-      navigate(`/meet/${meeting.meetingId}`)
-    } catch (err) {
-      setLoadError(describeApiError(err))
-      setIsStarting(false)
-    }
-  }
+  const handleStartInstant = () => navigate("/meeting/create?type=instant")
 
   const upcoming = sortUpcoming(meetings.filter((m) => isUpcoming(m) && joinState(m, now).kind !== "closed"))
   // Meetings that actually took place; a scheduled one nobody joined is not "recent".
@@ -99,12 +89,11 @@ export function DashboardPage() {
         <div className="w-full md:w-1/3 bg-white border border-[#E2E8F0] rounded-xl p-4 sm:p-5 flex flex-col justify-between items-start gap-4 shadow-sm hover:border-[#3B82F6] transition-colors">
           <div>
             <h3 className="text-[16px] font-semibold text-[#0F172A] font-display">New Meeting</h3>
-            <p className="text-[13px] text-[#64748B] mt-1">Start an instant room. You'll be the host.</p>
+            <p className="text-[13px] text-[#64748B] mt-1">Configure an instant room, including transcript and minutes, before starting.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               onClick={handleStartInstant}
-              isLoading={isStarting}
               className="bg-[#3B82F6] text-white hover:bg-[#2563EB] h-[40px] sm:h-[36px] px-4 text-[14px] rounded-lg border-0"
             >
               Start Now

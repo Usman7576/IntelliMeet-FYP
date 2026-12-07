@@ -10,6 +10,13 @@
 const { body } = require('express-validator');
 const { validate, mustBeText } = require('./authValidators');
 const { rejectDisposableEmail } = require('../utils/disposableEmail');
+const { SUPPORTED_CODES } = require('../config/languages');
+
+const languageCode = (field, label) =>
+  mustBeText(body(field).optional(), label)
+    .trim()
+    .isIn(SUPPORTED_CODES)
+    .withMessage(`${label} is not supported`);
 
 // ============================================================
 // Update Profile Validation Rules
@@ -43,6 +50,9 @@ const updateProfileValidation = [
     .isLength({ max: 20 })
     .withMessage('Phone number must not exceed 20 characters'),
 
+  languageCode('sourceLanguage', 'Source language'),
+  languageCode('targetLanguage', 'Target language'),
+
   validate,
 ];
 
@@ -50,15 +60,8 @@ const updateProfileValidation = [
 // Update Preferences Validation Rules
 // ============================================================
 const updatePreferencesValidation = [
-  mustBeText(body('spokenLanguage').optional(), 'Spoken language')
-    .trim()
-    .isLength({ min: 2, max: 10 })
-    .withMessage('Spoken language code must be between 2 and 10 characters'),
-
-  mustBeText(body('listeningLanguage').optional(), 'Listening language')
-    .trim()
-    .isLength({ min: 2, max: 10 })
-    .withMessage('Listening language code must be between 2 and 10 characters'),
+  languageCode('spokenLanguage', 'Spoken language'),
+  languageCode('listeningLanguage', 'Listening language'),
 
   validate,
 ];

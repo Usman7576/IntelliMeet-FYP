@@ -18,8 +18,9 @@ const getSocketUrl = () => {
     // included) to the backend, so the page's own origin works from any device
     // and over https. Pointing at <host>:3001 instead would try TLS against the
     // plain-http backend whenever the page itself is served over https.
-    if (import.meta.env.DEV) return window.location.origin;
-    return `${window.location.protocol}//${window.location.hostname}:3001`;
+    // Same origin as the page in dev (Vite proxy) and in production (Nginx
+    // proxies /socket.io), matching the API default in lib/api.ts.
+    return window.location.origin;
   }
   return 'http://localhost:3001';
 };

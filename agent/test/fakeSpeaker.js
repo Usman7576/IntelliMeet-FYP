@@ -4,7 +4,7 @@
  *
  * This exists because the whole agent pipeline is unreachable without a
  * participant who actually publishes audio, and CI/headless browsers cannot
- * open a microphone. It uses Azure TTS to make the "voice", then pushes it
+ * open a microphone. It uses AWS Polly to make the "voice", then pushes it
  * through the same rtc-node AudioSource the agent itself uses — so the agent
  * sees an ordinary speaker.
  *
@@ -21,12 +21,14 @@ const {
   dispose,
 } = require('@livekit/rtc-node');
 const { AccessToken } = require('livekit-server-sdk');
+const { PollyClient, SynthesizeSpeechCommand } = require('@aws-sdk/client-polly');
 
 const config = require('../src/config');
 
 const RATE = 16000;
 const FRAME = RATE / 100; // 10 ms
 const IDENTITY = 'fake-speaker';
+const polly = new PollyClient({ region: config.AWS_REGION });
 
 const PHRASES = [
   'Hello everyone, can you hear me clearly?',
@@ -34,24 +36,18 @@ const PHRASES = [
 ];
 
 async function speechPcm(text) {
-  const ssml =
-    `<speak version='1.0' xml:lang='en-US'>` +
-    `<voice name='en-US-JennyNeural'>${text}</voice></speak>`;
-  const res = await fetch(
-    `https://${config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`,
-    {
-      method: 'POST',
-      headers: {
-        'Ocp-Apim-Subscription-Key': config.AZURE_SPEECH_KEY,
-        'Content-Type': 'application/ssml+xml',
-        'X-Microsoft-OutputFormat': 'riff-16khz-16bit-mono-pcm',
-      },
-      body: ssml,
-    }
-  );
-  if (!res.ok) throw new Error(`TTS failed HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const body = buf.slice(0, 4).toString('latin1') === 'RIFF' ? buf.subarray(44) : buf;
+  const response = await polly.send(new SynthesizeSpeechCommand({
+    Engine: 'standard',
+    LanguageCode: 'en-US',
+    OutputFormat: 'pcm',
+    SampleRate: String(RATE),
+    Text: text,
+    VoiceId: 'Joanna',
+  }));
+  if (!response.AudioStream) throw new Error('AWS Polly returned no audio stream');
+  const chunks = [];
+  for await (const chunk of response.AudioStream) chunks.push(Buffer.from(chunk));
+  const body = Buffer.concat(chunks);
   const samples = new Int16Array(body.byteLength >> 1);
   for (let i = 0; i < samples.length; i++) samples[i] = body.readInt16LE(i * 2);
   return samples;
@@ -81,7 +77,7 @@ async function main() {
   await room.localParticipant.publishTrack(track, opts);
   console.log('[fake] published a microphone track');
 
-  // Give the agent time to notice and open its Azure session.
+  // Give the agent time to notice and open its Transcribe session.
   await new Promise((r) => setTimeout(r, 4000));
 
   const silence = new Int16Array(FRAME);

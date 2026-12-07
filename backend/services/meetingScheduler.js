@@ -15,6 +15,8 @@
 const Meeting = require('../models/Meeting');
 const meetingService = require('./meetingService');
 const notifications = require('./meetingNotifications');
+const minutesService = require('./minutesService');
+const transcriptService = require('./transcriptService');
 
 const TICK_MS = 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -69,6 +71,17 @@ const tick = async () => {
     const expired = await meetingService.expireOverdueMeetings(now);
     if (expired) console.log(`[Scheduler] closed ${expired} expired scheduled meeting(s)`);
     await deliverDueReminders(now);
+    try {
+      const recoveredTranscripts = await transcriptService.recoverMissing(now);
+      if (recoveredTranscripts) {
+        console.log(`[Scheduler] rebuilt missing transcripts for ${recoveredTranscripts} meeting(s)`);
+      }
+    } catch (err) {
+      console.error('[Scheduler] transcript recovery failed:', err.message);
+    }
+    // Missing/stale minutes and setup failures are retried after recovery or configuration changes.
+    const recovered = await minutesService.recoverMissing(now);
+    if (recovered) console.log(`[Scheduler] recovered minutes for ${recovered} meeting(s)`);
   } catch (err) {
     console.error('[Scheduler] tick failed:', err.message);
   } finally {

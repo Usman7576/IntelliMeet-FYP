@@ -23,8 +23,10 @@ const {
   meetingIdParam,
   loadMeeting,
   requireHost,
+  requireAttendee,
   participantIdentityParam,
 } = require('../middleware/meetingAuth');
+const { getTranscript, getMinutes, regenerateMinutes } = require('../controllers/transcriptController');
 const { tokenLimiter } = require('../middleware/rateLimiter');
 const {
   createMeetingValidation,
@@ -74,6 +76,11 @@ router.post(
   cancelMeeting
 );
 router.post('/:meetingId/end', meetingIdParam, loadMeeting, requireHost, endMeeting);
+
+// Transcript and minutes — the host and people who attended.
+router.get('/:meetingId/transcript', meetingIdParam, loadMeeting, requireAttendee, getTranscript);
+router.get('/:meetingId/minutes', meetingIdParam, loadMeeting, requireAttendee, getMinutes);
+router.post('/:meetingId/minutes/regenerate', meetingIdParam, loadMeeting, requireHost, regenerateMinutes);
 
 router.delete(
   '/:meetingId/participants/:identity',

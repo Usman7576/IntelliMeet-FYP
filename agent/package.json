@@ -5,14 +5,18 @@
   "type": "commonjs",
   "description": "Server-side LiveKit translation agent for IntelliMeet",
   "dependencies": {
+    "@aws-sdk/client-polly": "^3.1185.0",
+    "@aws-sdk/client-transcribe-streaming": "^3.1185.0",
+    "@aws-sdk/client-translate": "^3.1185.0",
     "@livekit/rtc-node": "^1.0.0",
     "dotenv": "^16.4.7",
     "livekit-server-sdk": "^2.18.0",
-    "microsoft-cognitiveservices-speech-sdk": "^1.42.0"
+    "webrtcvad": "^1.0.1"
   },
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch-path=./src src/index.js"
+    "dev": "node --watch-path=./src src/index.js",
+    "test": "node --test --test-timeout=15000 \"test/unit/**/*.test.js\""
   }
 }

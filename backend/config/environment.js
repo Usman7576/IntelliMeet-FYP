@@ -11,6 +11,7 @@
 
 const dotenv = require('dotenv');
 const path = require('path');
+const { parseTrustProxy } = require('../utils/trustProxy');
 
 // Load .env from the backend root directory
 dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
@@ -51,6 +52,13 @@ module.exports = {
   /** Server port */
   PORT: parseInt(process.env.PORT, 10) || 3001,
 
+  /**
+   * Which proxies in front of Node to trust for the client IP (Nginx on
+   * EC2). Without this every user shares one rate-limit bucket. See
+   * utils/trustProxy.js for the accepted values.
+   */
+  TRUST_PROXY: parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV || 'development'),
+
   /** MongoDB connection URI */
   MONGODB_URI: process.env.MONGODB_URI,
 
@@ -79,6 +87,45 @@ module.exports = {
   LIVEKIT_API_SECRET: process.env.LIVEKIT_API_SECRET || null,
 
   /**
+   * Server-side translation agent (agent/). Its LiveKit identity starts with
+   * this prefix; the backend uses it to tell the agent apart from people, so
+   * the agent never counts as a meeting participant. Must match the agent's
+   * own AGENT_IDENTITY.
+   */
+  TRANSLATION_AGENT_IDENTITY: process.env.AGENT_IDENTITY || 'translator',
+
+  /**
+   * The backend starts one agent process per active meeting by default.
+   * Set AGENT_AUTOSTART=false when managing the agent process manually.
+   */
+  AGENT_AUTOSTART: process.env.AGENT_AUTOSTART !== 'false',
+
+  /**
+   * Shared secret the translation agent presents to /api/internal when it
+   * saves transcript sentences. Only the backend and the agent know it; the
+   * agent reads it from this same backend/.env. Unset = transcript capture
+   * from the agent is refused (503).
+   */
+  AGENT_INTERNAL_SECRET: process.env.AGENT_INTERNAL_SECRET || null,
+
+  /**
+   * Meeting minutes. MINUTES_PROVIDER picks the AI that writes them
+   * (services/minutes/); 'none' turns minutes off but still stores the
+   * transcript. Swap providers by changing these, not code.
+   */
+  MINUTES_PROVIDER: (process.env.MINUTES_PROVIDER || 'gemini').toLowerCase(),
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY || null,
+  GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+  /** Wait after a meeting ends before writing minutes, so the agent's last sentences land. */
+  MINUTES_DELAY_MS: Math.max(0, parseInt(process.env.MINUTES_DELAY_MS, 10) || 15000),
+
+  /** Most agent processes this server runs at once. */
+  AGENT_MAX_ROOMS: Math.max(1, parseInt(process.env.AGENT_MAX_ROOMS, 10) || 5),
+
+  /** Agent entry point. Defaults to the agent/ folder next to backend/. */
+  AGENT_ENTRY: process.env.AGENT_ENTRY || path.resolve(__dirname, '..', '..', 'agent', 'src', 'index.js'),
+
+  /**
    * Optional S3 destination for LiveKit Egress recordings. Credentials are
    * used only by the backend to ask LiveKit to write into S3.
    */
@@ -88,26 +135,13 @@ module.exports = {
   MEETING_RECORDINGS_S3_SECRET: process.env.MEETING_RECORDINGS_S3_SECRET || null,
   MEETING_RECORDINGS_S3_SESSION_TOKEN: process.env.MEETING_RECORDINGS_S3_SESSION_TOKEN || null,
 
-  /**
-   * Azure AI Speech — powers both speech-to-text and neural text-to-speech.
-   * One Speech resource serves both, so there is a single key/region pair
-   * rather than separate STT and TTS credentials.
-   *
-   * Optional, exactly like LiveKit above: when absent the AI translation
-   * feature reports itself as unconfigured and the meeting runs as normal.
-   */
-  AZURE_SPEECH_KEY: process.env.AZURE_SPEECH_KEY || null,
-  AZURE_SPEECH_REGION: process.env.AZURE_SPEECH_REGION || null,
+  /** AWS region used by Transcribe Streaming, Translate, and Polly. */
+  AWS_REGION: process.env.AWS_REGION || process.env.MEETING_RECORDINGS_S3_REGION || null,
 
   /**
-   * Translation provider. Azure Translator is preferred (same vendor and
-   * region as Speech); Google Cloud Translation is used instead when its key
-   * is the one present. See services/translationService.js.
+   * Translation provider. AWS Translate is preferred; Google Cloud Translation
+   * remains an optional fallback for deployments without an AWS region.
    */
-  AZURE_TRANSLATOR_KEY: process.env.AZURE_TRANSLATOR_KEY || null,
-  AZURE_TRANSLATOR_REGION: process.env.AZURE_TRANSLATOR_REGION || process.env.AZURE_SPEECH_REGION || null,
-  AZURE_TRANSLATOR_ENDPOINT:
-    process.env.AZURE_TRANSLATOR_ENDPOINT || 'https://api.cognitive.microsofttranslator.com',
   GOOGLE_TRANSLATE_API_KEY: process.env.GOOGLE_TRANSLATE_API_KEY || null,
 
   /**

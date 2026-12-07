@@ -17,6 +17,8 @@ import {
   Copy, XCircle, AlertTriangle, Send, Crown, Volume2, Loader2, MoreVertical, UserX,
   WifiOff, Settings, Languages, X,
 } from "lucide-react"
+import { TranscriptBadge } from "@/components/meeting/TranscriptBadge"
+import { meshFallbackAllowed } from "@/lib/iceServers"
 import { Logo } from "@/components/common/Logo"
 import { ParticipantTile } from "@/components/meeting/ParticipantTile"
 import { useLiveKitMeeting } from "@/hooks/useLiveKitMeeting"
@@ -125,6 +127,34 @@ export function LiveKitMeetingRoom({ meetingId, fallback }: Props) {
               Rejoin
             </button>
           </div>
+        </div>
+      </div>
+    )
+  }
+
+  // The peer-to-peer fallback has no TURN relay unless one is configured, so
+  // in production it would silently fail on strict networks. There, an
+  // unconfigured media server is shown as an error instead (lib/iceServers.ts).
+  if (phase.kind === "unavailable" && !meshFallbackAllowed()) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6 font-body text-[#0F172A]">
+        <div className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-2xl p-8 shadow-lg text-center">
+          <div className="h-12 w-12 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto mb-4">
+            <AlertTriangle className="h-6 w-6" />
+          </div>
+          <h1 className="mb-2 text-xl font-bold">Meetings are unavailable</h1>
+          <p className="mb-6 text-sm text-[#64748B]">
+            The media server is not set up on this deployment. Please contact the administrator.
+          </p>
+          <button
+            onClick={() => {
+              leaveMeeting()
+              navigate("/dashboard", { replace: true })
+            }}
+            className="h-10 rounded-lg bg-[#3B82F6] px-5 text-sm font-semibold text-white hover:bg-[#2563EB]"
+          >
+            Back to dashboard
+          </button>
         </div>
       </div>
     )
@@ -506,6 +536,8 @@ function MeetingStage({
           <span className="truncate text-[13px] font-semibold text-[var(--color-text-primary)] sm:text-[14px]">
             {meeting?.title || "Meeting"}
           </span>
+          {/* Everyone must know what is said is being recorded as text. */}
+          <TranscriptBadge enabled={meeting?.transcript?.enabled} />
           <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
             <span className="font-mono text-[12px] text-[var(--color-text-secondary)]">{meetingId}</span>
             <button
@@ -684,6 +716,9 @@ function MeetingStage({
                 available={ai.available}
                 unavailableReason={ai.unavailableReason}
                 ready={ai.ready}
+                sourceSupported={ai.sourceSupported}
+                voiceAvailable={ai.voiceAvailable}
+                languages={ai.languages}
                 onToggle={ai.toggle}
                 onVoiceToggle={ai.setVoiceEnabled}
                 onSourceChange={ai.setSourceLang}

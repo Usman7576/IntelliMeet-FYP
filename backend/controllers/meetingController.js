@@ -11,6 +11,7 @@
 const meetingService = require('../services/meetingService');
 const notifications = require('../services/meetingNotifications');
 const livekitService = require('../services/livekitService');
+const agentDispatcher = require('../services/agentDispatcher');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/apiResponse');
 const config = require('../config/environment');
@@ -31,7 +32,7 @@ const createMeeting = async (req, res, next) => {
     const {
       title, scheduledFor, durationMinutes, joinWindowMinutes, timezone, inviteeIds, inviteeEmails,
       reminders,
-      sourceLanguage, targetLanguage,
+      sourceLanguage, targetLanguage, transcriptEnabled, transcriptLanguage,
     } = req.body;
     const meeting = await meetingService.createMeeting({
       hostId: req.user._id,
@@ -45,6 +46,8 @@ const createMeeting = async (req, res, next) => {
       reminders,
       sourceLanguage,
       targetLanguage,
+      transcriptEnabled,
+      transcriptLanguage,
     });
     await meeting.populate('hostId', 'fullName');
 
@@ -158,6 +161,17 @@ const updateMeeting = async (req, res, next) => {
     const meeting = req.meeting;
     if (req.body.title !== undefined) meeting.title = req.body.title;
     if (req.body.locked !== undefined) meeting.settings.locked = req.body.locked;
+    if (req.body.transcriptEnabled !== undefined || req.body.transcriptLanguage !== undefined) {
+      if (meeting.status === 'ENDED' || meeting.status === 'CANCELLED') {
+        throw ApiError.of(409, 'MEETING_OVER', 'Transcript settings cannot be changed after the meeting is over.');
+      }
+      if (!meeting.transcript) meeting.transcript = {};
+      if (req.body.transcriptEnabled !== undefined) meeting.transcript.enabled = req.body.transcriptEnabled;
+      if (req.body.transcriptLanguage !== undefined) meeting.transcript.language = req.body.transcriptLanguage;
+      if (meeting.transcript.enabled && !meeting.transcript.language) {
+        meeting.transcript.language = meeting.sourceLanguage || 'en';
+      }
+    }
     await meeting.save();
     return sendSuccess(res, 200, 'Meeting updated', {
       meeting: meetingService.toPublic(meeting, req.user._id),
@@ -241,6 +255,11 @@ const issueToken = async (req, res, next) => {
     // Use the returned document: recordJoin may have flipped the status
     // and the caller's copy would otherwise still say CREATED.
     const updated = await meetingService.recordJoin(meeting, user);
+
+    // Make sure the translation agent is in the room (no-op unless
+    // AGENT_AUTOSTART=true, and when it is already running). Every join
+    // calls this, so an agent that left an empty room comes back on rejoin.
+    agentDispatcher.ensureAgent(meeting.roomName);
 
     return sendSuccess(res, 200, 'Token issued', {
       token,

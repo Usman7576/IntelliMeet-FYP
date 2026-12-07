@@ -36,7 +36,16 @@ const pendingUserSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
-    /** 
+    /**
+     * Wrong codes entered for the current OTP. After MAX_OTP_ATTEMPTS the
+     * pending sign-up is discarded, so a 6-digit code cannot be guessed.
+     * Reset whenever a new code is sent.
+     */
+    otpAttempts: {
+      type: Number,
+      default: 0,
+    },
+    /**
      * CreatedAt is used for the TTL index.
      * Documents will automatically be removed 10 minutes (600s) after this timestamp.
      */

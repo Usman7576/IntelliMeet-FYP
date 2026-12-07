@@ -1,14 +1,14 @@
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { Button } from "@/components/ui/Button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/Select"
 import { Mic, MicOff, Video, VideoOff, Settings, Loader2, AlertTriangle, ArrowLeft, Volume2 } from "lucide-react"
 import { useMeetingStore } from "@/store/useMeetingStore"
 import { useAuthStore } from "@/store/useAuthStore"
-import { meetingApi, describeApiError, toApiError, type MeetingDto } from "@/lib/api"
+import { aiApi, meetingApi, describeApiError, toApiError, type MeetingDto } from "@/lib/api"
 import { normalizeMeetingId } from "@/lib/meetingId"
 import { saveJoinPrefs } from "@/lib/joinPrefs"
-import { LANGUAGES } from "@/lib/languages"
+import { sharedMeetingLanguages, type AvailableLanguage } from "@/lib/languages"
 import { useMediaDevices } from "@/hooks/useMediaDevices"
 import { useAudioLevel } from "@/hooks/useAudioLevel"
 import { formatDurationMinutes, formatLongDateTime, formatTime, joinState, relativeTime, useNow } from "@/lib/schedule"
@@ -49,6 +49,13 @@ export function LobbyPage() {
   const [videoOn, setVideoOn] = useState(true)
   const [sourceLang, setSourceLang] = useState("en")
   const [targetLang, setTargetLang] = useState("zh")
+  const [languageOptions, setLanguageOptions] = useState<AvailableLanguage[] | null>(null)
+  const meetingLanguages = useMemo(
+    () => (languageOptions ? sharedMeetingLanguages(languageOptions) : []),
+    [languageOptions]
+  )
+  const [languageLoading, setLanguageLoading] = useState(true)
+  const [languageError, setLanguageError] = useState("")
   const [isJoining, setIsJoining] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
   // Ticks so a scheduled meeting's Join button unlocks when its window opens.
@@ -58,6 +65,35 @@ export function LobbyPage() {
   const [stream, setStream] = useState<MediaStream | null>(null)
 
   const displayName = user?.name || "You"
+
+  useEffect(() => {
+    let cancelled = false
+    aiApi
+      .getConfig()
+      .then(({ languages }) => {
+        if (!cancelled) setLanguageOptions(languages)
+      })
+      .catch((err) => {
+        if (!cancelled) setLanguageError(`Couldn't load AWS-supported languages: ${describeApiError(err)}`)
+      })
+      .finally(() => {
+        if (!cancelled) setLanguageLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!meetingLanguages.length) return
+    const fallback = meetingLanguages.find((language) => language.code === "en")?.code ?? meetingLanguages[0].code
+    setSourceLang((current) =>
+      meetingLanguages.some((language) => language.code === current) ? current : fallback
+    )
+    setTargetLang((current) =>
+      meetingLanguages.some((language) => language.code === current) ? current : fallback
+    )
+  }, [meetingLanguages, sourceLang, targetLang])
 
   // Device pickers. Labels only appear once the browser has granted access,
   // so the list fills in after the first successful getUserMedia.
@@ -276,6 +312,14 @@ export function LobbyPage() {
   const join = joinState(meeting, now)
   const waitingUntil = join.kind === "waiting" ? join.opensAt : null
   const notStarted = meeting.status === "CREATED" || meeting.status === "SCHEDULED"
+  const sourceLanguages = meetingLanguages
+  const targetLanguages = meetingLanguages
+  const spokenLanguageSupported = sourceLanguages.some(
+    (language) => language.code === sourceLang
+  )
+  const listeningLanguageSupported = targetLanguages.some(
+    (language) => language.code === targetLang
+  )
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 md:p-8 font-body text-[#0F172A] relative">
@@ -460,11 +504,11 @@ export function LobbyPage() {
                 <div className="space-y-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-[#64748B] uppercase tracking-wider mb-1.5">I speak</label>
-                    <Select value={sourceLang} onValueChange={setSourceLang} disabled={isJoining}>
+                    <Select value={sourceLang} onValueChange={setSourceLang} disabled={isJoining || languageLoading || !!languageError}>
                       <SelectTrigger className="h-11 sm:h-10 bg-white border-[#E2E8F0] text-[#0F172A] rounded-xl"><SelectValue /></SelectTrigger>
                       <SelectContent className="bg-white border-[#E2E8F0] text-[#0F172A]">
-                        {LANGUAGES.map((language) => (
-                          <SelectItem key={language.code} value={language.code}>
+                        {sourceLanguages.map((language) => (
+                          <SelectItem key={language.code} value={language.code} disabled={!language.transcriptionSupported}>
                             {language.label}
                           </SelectItem>
                         ))}
@@ -473,11 +517,11 @@ export function LobbyPage() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[#64748B] uppercase tracking-wider mb-1.5">I want to hear</label>
-                    <Select value={targetLang} onValueChange={setTargetLang} disabled={isJoining}>
+                    <Select value={targetLang} onValueChange={setTargetLang} disabled={isJoining || languageLoading || !!languageError}>
                       <SelectTrigger className="h-11 sm:h-10 bg-white border-[#E2E8F0] text-[#0F172A] rounded-xl"><SelectValue /></SelectTrigger>
                       <SelectContent className="bg-white border-[#E2E8F0] text-[#0F172A]">
-                        {LANGUAGES.map((language) => (
-                          <SelectItem key={language.code} value={language.code}>
+                        {targetLanguages.map((language) => (
+                          <SelectItem key={language.code} value={language.code} disabled={!language.transcriptionSupported || !language.translationSupported}>
                             {language.label}
                           </SelectItem>
                         ))}
@@ -486,6 +530,14 @@ export function LobbyPage() {
                   </div>
                 </div>
                 <p className="text-[10px] text-[#64748B] font-medium leading-normal">These are your personal translation preferences for this session.</p>
+                {languageLoading && <p role="status" className="text-xs text-[#64748B]">Loading AWS-supported languages…</p>}
+                {languageError && <p role="alert" className="text-xs text-red-600">{languageError}</p>}
+                {!languageLoading && !languageError && !spokenLanguageSupported && (
+                  <p role="alert" className="text-xs text-amber-700">Choose a spoken language supported by AWS Transcribe.</p>
+                )}
+                {!languageLoading && !languageError && !listeningLanguageSupported && (
+                  <p role="alert" className="text-xs text-amber-700">Choose a language supported for both speaking and translation.</p>
+                )}
               </div>
             </div>
           </div>
@@ -498,7 +550,10 @@ export function LobbyPage() {
               size="lg"
               className="flex-1 bg-[#3B82F6] hover:bg-[#2563EB] text-white font-semibold rounded-xl h-11 shadow-md shadow-blue-500/10 active:scale-[0.98] transition-all"
               onClick={handleJoin}
-              disabled={isJoining || !user || !!waitingUntil}
+              disabled={
+                isJoining || !user || !!waitingUntil || languageLoading || !!languageError ||
+                !languageOptions || !spokenLanguageSupported || !listeningLanguageSupported
+              }
             >
               {isJoining ? (
                 <span className="flex items-center gap-2 justify-center">

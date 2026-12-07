@@ -1,8 +1,8 @@
 /**
  * ============================================================
- * /api/ai — speech tokens, translation, capability probe
+ * /api/ai — AWS translation and capability probe
  * ============================================================
- * These endpoints spend money and hold the Azure credentials, so the tests
+ * These endpoints spend money and use AWS credentials, so the tests
  * below lock down the things that would be expensive or dangerous to get
  * wrong:
  *
@@ -21,6 +21,13 @@ const assert = require("node:assert/strict");
 const h = require("./helpers");
 
 let user;
+const runtimeConfig = require("../config/environment");
+const savedTranslationConfig = {
+  aws: runtimeConfig.AWS_REGION,
+  google: runtimeConfig.GOOGLE_TRANSLATE_API_KEY,
+};
+runtimeConfig.AWS_REGION = null;
+runtimeConfig.GOOGLE_TRANSLATE_API_KEY = null;
 test.before(async () => {
   await h.startServer();
   user = await h.makeUser();
@@ -28,6 +35,8 @@ test.before(async () => {
 test.after(async () => {
   await h.cleanupFixtures();
   await h.stopServer();
+  runtimeConfig.AWS_REGION = savedTranslationConfig.aws;
+  runtimeConfig.GOOGLE_TRANSLATE_API_KEY = savedTranslationConfig.google;
 });
 
 /** Replace the translation service's provider call for one test. */
@@ -42,24 +51,11 @@ function stubTranslation(impl) {
   return () => Object.assign(service, original);
 }
 
-/** Replace the speech service so no real Azure call is made. */
-function stubSpeech(impl) {
-  const service = require("../services/speechService");
-  const original = {
-    isConfigured: service.isConfigured,
-    issueToken: service.issueToken,
-  };
-  service.isConfigured = () => true;
-  service.issueToken = impl;
-  return () => Object.assign(service, original);
-}
-
 // ── authentication ────────────────────────────────────────────
 
 test("every AI route requires authentication", async () => {
   for (const [path, method] of [
     ["/api/ai/config", "GET"],
-    ["/api/ai/speech-token", "POST"],
     ["/api/ai/translate", "POST"],
   ]) {
     const res = await h.api(path, { method });
@@ -74,7 +70,17 @@ test("every AI route requires authentication", async () => {
 // ── capability probe ──────────────────────────────────────────
 
 test("config reports capabilities and the language list, and never leaks secrets", async () => {
-  const res = await h.api("/api/ai/config", { token: user.token });
+  const service = require("../services/translationService");
+  const original = service.getSupportedLanguages;
+  service.getSupportedLanguages = async () => [
+    { code: "en", label: "English", rtl: false, transcriptionSupported: true, speechSynthesisSupported: true, targetSupported: true },
+  ];
+  let res;
+  try {
+    res = await h.api("/api/ai/config", { token: user.token });
+  } finally {
+    service.getSupportedLanguages = original;
+  }
   assert.equal(res.status, 200);
 
   const data = res.body.data;
@@ -82,52 +88,31 @@ test("config reports capabilities and the language list, and never leaks secrets
   assert.equal(typeof data.translationEnabled, "boolean");
   assert.ok(Array.isArray(data.languages) && data.languages.length > 0);
 
-  // Only display fields are exposed — no voice names, no Azure locales,
-  // and above all no key or region.
+  // Only capability fields are exposed; AWS credentials and region stay private.
   for (const lang of data.languages) {
-    assert.deepEqual(Object.keys(lang).sort(), ["code", "label", "rtl"]);
+    assert.deepEqual(Object.keys(lang).sort(), [
+      "code",
+      "label",
+      "rtl",
+      "speechSynthesisSupported",
+      "transcriptionSupported",
+      "translationSupported",
+    ]);
   }
   const serialised = JSON.stringify(res.body);
-  assert.ok(
-    !/key|secret|region|Neural/i.test(serialised),
-    "config must not leak credentials",
-  );
+  assert.ok(!/key|secret|region|accessKey/i.test(serialised), "config must not leak credentials");
+  assert.equal(typeof data.agentIdentityPrefix, "string");
 });
 
 // ── unconfigured deployment ───────────────────────────────────
 
-test("unconfigured speech returns a clean 503 naming the missing variables", async () => {
-  // Force the unconfigured state rather than relying on the ambient
-  // environment: this must assert the same thing on a developer machine that
-  // HAS Azure credentials and on CI that does not.
-  const config = require("../config/environment");
-  const saved = {
-    key: config.AZURE_SPEECH_KEY,
-    region: config.AZURE_SPEECH_REGION,
-  };
-  config.AZURE_SPEECH_KEY = null;
-  config.AZURE_SPEECH_REGION = null;
-  try {
-    const res = await h.api("/api/ai/speech-token", {
-      method: "POST",
-      token: user.token,
-    });
-    assert.equal(res.status, 503);
-    assert.equal(res.body.code, "SPEECH_NOT_CONFIGURED");
-    assert.match(res.body.message, /AZURE_SPEECH_KEY/);
-  } finally {
-    config.AZURE_SPEECH_KEY = saved.key;
-    config.AZURE_SPEECH_REGION = saved.region;
-  }
-});
-
 test("unconfigured translation returns a clean 503, not a crash", async () => {
   const config = require("../config/environment");
   const saved = {
-    azure: config.AZURE_TRANSLATOR_KEY,
+    aws: config.AWS_REGION,
     google: config.GOOGLE_TRANSLATE_API_KEY,
   };
-  config.AZURE_TRANSLATOR_KEY = null;
+  config.AWS_REGION = null;
   config.GOOGLE_TRANSLATE_API_KEY = null;
   try {
     const res = await h.api("/api/ai/translate", {
@@ -138,7 +123,7 @@ test("unconfigured translation returns a clean 503, not a crash", async () => {
     assert.equal(res.status, 503);
     assert.equal(res.body.code, "TRANSLATION_NOT_CONFIGURED");
   } finally {
-    config.AZURE_TRANSLATOR_KEY = saved.azure;
+    config.AWS_REGION = saved.aws;
     config.GOOGLE_TRANSLATE_API_KEY = saved.google;
   }
 });
@@ -237,65 +222,31 @@ test("translate returns only the translated text", async () => {
   }
 });
 
-test("a speech token response carries the token and region but never the key", async () => {
-  const restore = stubSpeech(async () => ({
-    token: "fake-authorization-token",
-    region: "westeurope",
-    expiresIn: 540,
-  }));
-  try {
-    const res = await h.api("/api/ai/speech-token", {
-      method: "POST",
-      token: user.token,
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.body.data.token, "fake-authorization-token");
-    assert.equal(res.body.data.region, "westeurope");
-    assert.ok(
-      res.body.data.expiresIn > 0,
-      "client needs an expiry to refresh on",
-    );
-  } finally {
-    restore();
-  }
-});
-
 // ── service-level behaviour ───────────────────────────────────
 
 test("same source and target short-circuits without calling a provider", async () => {
   const service = require("../services/translationService");
-  const originalKey = process.env.AZURE_TRANSLATOR_KEY;
-  const originalRegion = process.env.AZURE_TRANSLATOR_REGION;
-
-  // config is read at require time, so drive the service directly with a
-  // configured provider and prove the network is never touched.
   const config = require("../config/environment");
-  const savedKey = config.AZURE_TRANSLATOR_KEY;
-  const savedRegion = config.AZURE_TRANSLATOR_REGION;
-  config.AZURE_TRANSLATOR_KEY = "test-key";
-  config.AZURE_TRANSLATOR_REGION = "test-region";
-
-  const realFetch = global.fetch;
-  let fetched = false;
-  global.fetch = async () => {
-    fetched = true;
-    throw new Error("the provider should not have been called");
+  const savedRegion = config.AWS_REGION;
+  config.AWS_REGION = "ap-southeast-2";
+  const originalSend = service._client.send;
+  let called = false;
+  service._client.send = async () => {
+    called = true;
+    throw new Error("AWS Translate should not have been called");
   };
 
   try {
     const out = await service.translateText("unchanged", "en", "en");
     assert.equal(out, "unchanged");
     assert.equal(
-      fetched,
+      called,
       false,
       "identical languages must not cost an API call",
     );
   } finally {
-    global.fetch = realFetch;
-    config.AZURE_TRANSLATOR_KEY = savedKey;
-    config.AZURE_TRANSLATOR_REGION = savedRegion;
-    process.env.AZURE_TRANSLATOR_KEY = originalKey;
-    process.env.AZURE_TRANSLATOR_REGION = originalRegion;
+    service._client.send = originalSend;
+    config.AWS_REGION = savedRegion;
   }
 });
 
@@ -304,21 +255,14 @@ test("the language table is internally consistent", () => {
   const seen = new Set();
   for (const l of LANGUAGES) {
     assert.ok(
-      l.code && l.label && l.speech && l.translator && l.voice,
+      l.code && l.label && l.translator,
       `${l.code} is incomplete`,
     );
     assert.ok(!seen.has(l.code), `duplicate language code ${l.code}`);
     seen.add(l.code);
-    // The voice must speak the same LANGUAGE as the recognition locale, or TTS
-    // reads the words in the wrong language. It need not be the same REGION:
-    // Urdu recognises as ur-IN (Azure rejects ur-PK for recognition — measured)
-    // while the Urdu voice is ur-PK-UzmaNeural.
-    const voiceLanguage = l.voice.split("-")[0];
-    const speechLanguage = l.speech.split("-")[0];
-    assert.equal(
-      voiceLanguage,
-      speechLanguage,
-      `voice ${l.voice} is not the same language as locale ${l.speech}`,
-    );
+    assert.equal(Boolean(l.speech), Boolean(l.voice));
   }
+  const urdu = LANGUAGES.find((language) => language.code === "ur");
+  assert.equal(urdu.speech, null);
+  assert.equal(urdu.voice, null);
 });

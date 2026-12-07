@@ -6,9 +6,17 @@
 
 const { body, query } = require('express-validator');
 const { validate } = require('./authValidators');
-const { SUPPORTED_CODES } = require('../config/languages');
+const { SUPPORTED_CODES, getLanguage } = require('../config/languages');
+const translationService = require('../services/translationService');
 
 const MAX_SCHEDULE_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+
+const supportedTargetLanguage = async (code) => {
+  if (!(await translationService.isLanguageSupported(code, 'target'))) {
+    throw new Error('Unsupported target language');
+  }
+};
+const normalizeLanguageCode = (code) => getLanguage(code)?.code || code;
 
 /** An IANA zone name the runtime understands, e.g. Asia/Karachi */
 const isTimeZone = (value) => {
@@ -19,6 +27,23 @@ const isTimeZone = (value) => {
     return false;
   }
 };
+
+/** Transcript settings: whether to transcribe, and into which language. */
+const transcriptFieldRules = () => [
+  body('transcriptEnabled')
+    .optional()
+    .isBoolean({ strict: true })
+    .withMessage('transcriptEnabled must be true or false'),
+
+  body('transcriptLanguage')
+    .optional({ values: 'null' })
+    .isString()
+    .withMessage('transcriptLanguage must be text')
+    .bail()
+    .customSanitizer(normalizeLanguageCode)
+    .custom(supportedTargetLanguage)
+    .withMessage('transcriptLanguage is not supported'),
+];
 
 /** Shared rules for the schedule fields used by create and reschedule. */
 const scheduleFieldRules = () => [
@@ -88,8 +113,14 @@ const scheduleFieldRules = () => [
 
   body('targetLanguage')
     .optional()
-    .isIn(SUPPORTED_CODES)
+    .isString()
+    .withMessage('targetLanguage must be text')
+    .bail()
+    .customSanitizer(normalizeLanguageCode)
+    .custom(supportedTargetLanguage)
     .withMessage('targetLanguage is not supported'),
+
+  ...transcriptFieldRules(),
 ];
 
 const futureDate = (value) => {
@@ -132,6 +163,8 @@ const updateMeetingValidation = [
     .withMessage('Title must be between 1 and 100 characters'),
 
   body('locked').optional().isBoolean().withMessage('locked must be a boolean').toBoolean(),
+
+  ...transcriptFieldRules(),
 
   validate,
 ];

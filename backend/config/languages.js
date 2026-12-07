@@ -2,25 +2,18 @@
  * ============================================================
  * Language & Voice Configuration (single source of truth)
  * ============================================================
- * Every language the AI translation feature supports is declared here once.
- * Adding a language is a one-line change in LANGUAGES below — nothing else in
- * the backend needs to know about it.
+ * This table holds the app's fixed speech-recognition and speech-synthesis
+ * mappings. AWS Translate targets are discovered from its supported-language
+ * API; this table provides the extra Transcribe/Polly capabilities for known
+ * app language codes.
  *
- * Why one table instead of three:
- *   The app, Azure Speech, and Azure Translator all use DIFFERENT codes for
- *   the same language. The app has said 'zh' since before this feature
- *   existed (User.preferences.spokenLanguage), Azure Speech wants the BCP-47
- *   locale 'zh-CN', and Azure Translator wants the script-qualified 'zh-Hans'.
- *   Scattering those conversions would guarantee they drift apart.
+ * The app's stored codes stay stable while AWS services use their own codes.
+ * Urdu remains available for text translation, but AWS Transcribe Streaming
+ * and Polly do not provide Urdu speech recognition or a Polly voice.
  *
- * URDU USES ur-IN FOR RECOGNITION, NOT ur-PK. Measured against Azure eastasia:
- * ur-PK is rejected for both speech recognition and speech translation
- * ("Invalid 'language' query parameter"), while ur-IN recognises Pakistani
- * Urdu correctly. The TTS voice stays ur-PK-UzmaNeural — voices are a
- * separate catalogue, and that one exists.
- *
- * The frontend mirrors this table in frontend/src/lib/languages.ts. The two
- * MUST stay in step; `code` is the contract between them.
+ * The frontend mirrors these fixed capability mappings in
+ * frontend/src/lib/languages.ts. AWS Translate language choices are fetched
+ * from /api/ai/config.
  * ============================================================
  */
 
@@ -30,22 +23,24 @@
  *                                stored in User.preferences and chosen in the
  *                                lobby, so existing data keeps working.
  * @property {string} label       Display name.
- * @property {string} speech      BCP-47 locale for Azure Speech recognition.
- * @property {string} translator  Azure Translator language code.
- * @property {string} voice       Azure Neural TTS voice for this language.
+ * @property {string|null} speech AWS Transcribe language code, or null if unsupported.
+ * @property {string} translator AWS Translate language code.
+ * @property {string|null} voice AWS Polly voice ID, or null if unsupported.
+ * @property {string|null} voiceEngine AWS Polly engine.
+ * @property {string|null} voiceLanguage AWS Polly language code.
  * @property {boolean} rtl        Right-to-left script, for text rendering.
  */
 
 /** @type {LanguageConfig[]} */
 const LANGUAGES = [
-  { code: 'en', label: 'English',  speech: 'en-US', translator: 'en',      voice: 'en-US-JennyNeural',   rtl: false },
-  { code: 'ur', label: 'Urdu',     speech: 'ur-IN', translator: 'ur',      voice: 'ur-PK-UzmaNeural',    rtl: true  },
-  { code: 'ar', label: 'Arabic',   speech: 'ar-SA', translator: 'ar',      voice: 'ar-SA-ZariyahNeural', rtl: true  },
-  { code: 'fr', label: 'French',   speech: 'fr-FR', translator: 'fr',      voice: 'fr-FR-DeniseNeural',  rtl: false },
-  { code: 'es', label: 'Spanish',  speech: 'es-ES', translator: 'es',      voice: 'es-ES-ElviraNeural',  rtl: false },
-  { code: 'de', label: 'German',   speech: 'de-DE', translator: 'de',      voice: 'de-DE-KatjaNeural',   rtl: false },
-  { code: 'zh', label: 'Chinese',  speech: 'zh-CN', translator: 'zh-Hans', voice: 'zh-CN-XiaoxiaoNeural', rtl: false },
-  { code: 'hi', label: 'Hindi',    speech: 'hi-IN', translator: 'hi',      voice: 'hi-IN-SwaraNeural',   rtl: false },
+  { code: 'en', label: 'English',  speech: 'en-US', translator: 'en',   voice: 'Joanna',  voiceEngine: 'neural',   voiceLanguage: 'en-US',  rtl: false },
+  { code: 'ur', label: 'Urdu',     speech: null,    translator: 'ur',   voice: null,     voiceEngine: null,       voiceLanguage: null,     rtl: true  },
+  { code: 'ar', label: 'Arabic',   speech: 'ar-SA', translator: 'ar',   voice: 'Zeina',  voiceEngine: 'standard', voiceLanguage: 'arb',     rtl: true  },
+  { code: 'fr', label: 'French',   speech: 'fr-FR', translator: 'fr',   voice: 'Lea',    voiceEngine: 'neural',   voiceLanguage: 'fr-FR',  rtl: false },
+  { code: 'es', label: 'Spanish',  speech: 'es-ES', translator: 'es',   voice: 'Lucia',  voiceEngine: 'neural',   voiceLanguage: 'es-ES',  rtl: false },
+  { code: 'de', label: 'German',   speech: 'de-DE', translator: 'de',   voice: 'Vicki',  voiceEngine: 'neural',   voiceLanguage: 'de-DE',  rtl: false },
+  { code: 'zh', label: 'Chinese',  speech: 'zh-CN', translator: 'zh',   voice: 'Zhiyu',  voiceEngine: 'neural',   voiceLanguage: 'cmn-CN', rtl: false },
+  { code: 'hi', label: 'Hindi',    speech: 'hi-IN', translator: 'hi',   voice: 'Aditi',  voiceEngine: 'standard', voiceLanguage: 'hi-IN',  rtl: false },
 ];
 
 /** Fast lookup by app-level code. */
@@ -65,5 +60,14 @@ const getLanguage = (code) =>
 
 /** True when `code` is a language this deployment supports. */
 const isSupported = (code) => getLanguage(code) !== null;
+const isSpeechRecognitionSupported = (code) => Boolean(getLanguage(code)?.speech);
+const isSpeechSynthesisSupported = (code) => Boolean(getLanguage(code)?.voice);
 
-module.exports = { LANGUAGES, SUPPORTED_CODES, getLanguage, isSupported };
+module.exports = {
+  LANGUAGES,
+  SUPPORTED_CODES,
+  getLanguage,
+  isSupported,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+};

@@ -8,6 +8,7 @@ import { useAuthStore } from "@/store/useAuthStore"
 import { Logo } from "@/components/common/Logo"
 import { getSocket } from "@/lib/socket"
 import { meetingLink } from "@/lib/meetingId"
+import { iceServers } from "@/lib/iceServers"
 
 // ─── Helper ────────────────────────────────────────────────────────
 
@@ -113,7 +114,8 @@ export function MeshMeetingRoom() {
 
     const createPeerConnection = (remoteParticipantId: string, remoteSocketId: string, isPolite: boolean) => {
       const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        // STUN, plus a TURN relay when VITE_TURN_URLS is configured.
+        iceServers: iceServers()
       })
       
       const pcAny = pc as any;

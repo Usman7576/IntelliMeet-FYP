@@ -11,38 +11,11 @@
  * ============================================================
  */
 
-export interface SpeakerPresenceInfo {
-  /** That participant says AI translation is running on their side. */
-  on: boolean
-  /** The language they are speaking. Empty when unknown. */
-  lang: string
-  /** Epoch ms of their last announcement. */
-  seen: number
-}
-
-export interface RoutingDecisionInput {
-  /** What we know about the speaker, or undefined if we have never heard from them. */
-  presence: SpeakerPresenceInfo | undefined
-  /** The language THIS listener wants to hear. */
-  targetLang: string
-  /** Now, in epoch ms — injected so tests are deterministic. */
-  now: number
-  /** Presence older than this is treated as dead. */
-  staleMs: number
-}
-
-export type RoutingReason =
-  | 'no-presence'
-  | 'ai-off'
-  | 'stale'
-  | 'unknown-language'
-  | 'same-language'
-  | 'translating'
-
-export interface RoutingDecision {
-  /** True = stop forwarding this speaker's original audio to this listener. */
-  muteOriginal: boolean
-  reason: RoutingReason
+export interface OriginalAudioRoutingInput {
+  /** This listener's voice-translation toggle. */
+  active: boolean
+  /** A matching translated track is actually subscribed and available. */
+  translationAvailable: boolean
 }
 
 // ============================================================
@@ -112,29 +85,9 @@ export function shouldSubscribeTranslation({
   return track.lang === listenerLang
 }
 
-export function decideRouting({
-  presence,
-  targetLang,
-  now,
-  staleMs,
-}: RoutingDecisionInput): RoutingDecision {
-  // Never heard from them. They may not even have the feature on.
-  if (!presence) return { muteOriginal: false, reason: 'no-presence' }
-
-  // They explicitly told us their AI is off, so no translation is coming.
-  if (!presence.on) return { muteOriginal: false, reason: 'ai-off' }
-
-  // Their last heartbeat is too old: they may have crashed, reloaded, or lost
-  // the network. Restore the original rather than leave the listener deaf.
-  if (now - presence.seen > staleMs) return { muteOriginal: false, reason: 'stale' }
-
-  // We do not know what they are speaking, so we cannot tell whether
-  // translating is even meaningful.
-  if (!presence.lang) return { muteOriginal: false, reason: 'unknown-language' }
-
-  // They already speak my language. Translating would replace a real human
-  // voice with a synthetic reading of identical words — strictly worse.
-  if (presence.lang === targetLang) return { muteOriginal: false, reason: 'same-language' }
-
-  return { muteOriginal: true, reason: 'translating' }
+export function shouldMuteOriginal({
+  active,
+  translationAvailable,
+}: OriginalAudioRoutingInput): boolean {
+  return active && translationAvailable
 }

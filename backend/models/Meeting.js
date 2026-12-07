@@ -96,7 +96,7 @@ const meetingSchema = new mongoose.Schema(
 
     /** Defaults shown to participants before they choose their own pair. */
     sourceLanguage: { type: String, required: true, default: 'en' },
-    targetLanguage: { type: String, required: true, default: 'zh' },
+    targetLanguage: { type: String, required: true, default: 'en' },
 
     startedAt: { type: Date, default: null },
     endedAt: { type: Date, default: null },
@@ -111,6 +111,16 @@ const meetingSchema = new mongoose.Schema(
     settings: {
       locked: { type: Boolean, default: false },
       screenShareHostOnly: { type: Boolean, default: false },
+    },
+
+    /**
+     * Transcript capture, chosen by the host. When enabled, the translation
+     * agent transcribes every speaker and stores each sentence in this
+     * language (TranscriptSegment); minutes are generated when it ends.
+     */
+    transcript: {
+      enabled: { type: Boolean, default: false },
+      language: { type: String, default: null },
     },
 
     /** Users removed with "block" — the token/join path refuses them */

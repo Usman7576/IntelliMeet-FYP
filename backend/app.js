@@ -35,12 +35,18 @@ const userRoutes = require('./routes/userRoutes');
 const meetingRoutes = require('./routes/meetingRoutes');
 const livekitRoutes = require('./routes/livekitRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const internalRoutes = require('./routes/internalRoutes');
 
 const app = express();
 
 // Express 5 defaults to the "simple" (flat) query parser; pin it so the
 // NoSQL sanitiser's guarantees hold even if the default ever changes.
 app.set('query parser', 'simple');
+
+// Behind Nginx, read the real client IP from X-Forwarded-For. Without this
+// req.ip is 127.0.0.1 for everyone and the IP-keyed rate limiters lock all
+// users out together. Must be set before any limiter runs.
+app.set('trust proxy', config.TRUST_PROXY);
 
 // ---- 1. Security Headers ----
 app.use(helmet());
@@ -51,6 +57,12 @@ app.use(helmet());
 // exempt from the general limiter: a busy meeting emits one webhook per
 // participant event, and it authenticates itself with a signature.
 app.use('/api/livekit', livekitRoutes);
+
+// ---- 2b. Internal (translation agent) ----
+// Also before the limiter: the agent posts transcript sentences all meeting
+// long from this server, and authenticates with a shared secret. It parses
+// its own JSON and runs the NoSQL sanitiser itself.
+app.use('/api/internal', internalRoutes);
 
 // ---- 3. CORS Configuration ----
 // Must come BEFORE the rate limiter. Otherwise a 429 is sent without the

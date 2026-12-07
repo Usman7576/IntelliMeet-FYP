@@ -1,49 +1,42 @@
 /**
  * ============================================================
- * AI Controller — speech tokens, translation, capability probe
+ * AI Controller — translation and capability probe
  * ============================================================
- * Thin request/response layer. All behaviour lives in
- * services/speechService.js and services/translationService.js, which is what
- * lets the tests stub them the same way LiveKit is stubbed.
+ * Thin request/response layer. AWS speech processing stays in the server-side
+ * LiveKit agent; text translation is exposed through translationService.js.
  * ============================================================
  */
 
 const { sendSuccess } = require('../utils/apiResponse');
-const speechService = require('../services/speechService');
+const config = require('../config/environment');
 const translationService = require('../services/translationService');
-const { LANGUAGES } = require('../config/languages');
 
 /**
  * GET /api/ai/config
  *
  * Tells the client what this deployment can actually do, so the UI can show
  * "AI translation is not configured" instead of offering a control that will
- * fail on click. Deliberately exposes capability booleans only — never a key,
- * a region, or which provider is in use.
+ * fail on click. AWS deployments get their language choices from Translate's
+ * live catalog; credentials, region, and provider details are never exposed.
  */
 const getAiConfig = async (_req, res, next) => {
   try {
+    const languages = await translationService.getSupportedLanguages();
     return sendSuccess(res, 200, 'AI configuration', {
-      speechEnabled: speechService.isConfigured(),
+      speechEnabled: Boolean(
+        config.AWS_REGION && config.LIVEKIT_URL && config.AGENT_AUTOSTART
+      ),
       translationEnabled: translationService.isConfigured(),
-      languages: LANGUAGES.map(({ code, label, rtl }) => ({ code, label, rtl })),
+      agentIdentityPrefix: config.TRANSLATION_AGENT_IDENTITY,
+      languages: languages.map(({ code, label, rtl, transcriptionSupported, speechSynthesisSupported, targetSupported }) => ({
+        code,
+        label,
+        rtl,
+        transcriptionSupported,
+        speechSynthesisSupported,
+        translationSupported: targetSupported,
+      })),
     });
-  } catch (err) {
-    return next(err);
-  }
-};
-
-/**
- * POST /api/ai/speech-token
- *
- * Exchanges our subscription key for a short-lived Azure authorisation token
- * the browser can use for streaming recognition and neural TTS. The key
- * itself never leaves this server.
- */
-const getSpeechToken = async (_req, res, next) => {
-  try {
-    const { token, region, expiresIn } = await speechService.issueToken();
-    return sendSuccess(res, 200, 'Speech token issued', { token, region, expiresIn });
   } catch (err) {
     return next(err);
   }
@@ -79,4 +72,4 @@ const translate = async (req, res, next) => {
   }
 };
 
-module.exports = { getAiConfig, getSpeechToken, translate };
+module.exports = { getAiConfig, translate };

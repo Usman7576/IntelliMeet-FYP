@@ -10,8 +10,16 @@
 
 const { body } = require('express-validator');
 const { validate } = require('./authValidators');
-const { SUPPORTED_CODES } = require('../config/languages');
-const { MAX_INPUT_CHARS } = require('../services/translationService');
+const { SUPPORTED_CODES, getLanguage } = require('../config/languages');
+const translationService = require('../services/translationService');
+const { MAX_INPUT_CHARS } = translationService;
+
+const supportedTargetLanguage = async (code) => {
+  if (!(await translationService.isLanguageSupported(code, 'target'))) {
+    throw new Error('Unsupported target language');
+  }
+};
+const normalizeLanguageCode = (code) => getLanguage(code)?.code || code;
 
 /** Reject non-strings before any sanitiser touches the value. */
 const mustBeText = (field, label) =>
@@ -34,7 +42,8 @@ const translateValidation = [
     .withMessage('That source language is not supported'),
 
   mustBeText('targetLanguage', 'Target language')
-    .isIn(SUPPORTED_CODES)
+    .customSanitizer(normalizeLanguageCode)
+    .custom(supportedTargetLanguage)
     .withMessage('That target language is not supported'),
 
   validate,
