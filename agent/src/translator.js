@@ -10,22 +10,26 @@ const { getLanguage } = require('./languages');
 
 const SAMPLE_RATE = 16000;
 const REQUEST_TIMEOUT_MS = 8000;
-const LOW_CONFIDENCE_WORD_THRESHOLD = 0.35;
 
 const translateClient = new TranslateClient({ region: config.AWS_REGION });
 
 const stamp = () => new Date().toISOString().slice(11, 23);
 
-function hasOnlyLowConfidenceWords(result) {
+const wordConfidences = (result) => {
   const items = result.Alternatives?.[0]?.Items;
-  if (!Array.isArray(items)) return false;
+  if (!Array.isArray(items)) return [];
 
   const words = items.filter((item) => String(item.Type).toLowerCase() === 'pronunciation');
-  if (!words.length || words.some((item) => !Number.isFinite(item.Confidence))) return false;
-  return words.every((item) => item.Confidence < LOW_CONFIDENCE_WORD_THRESHOLD);
+  if (!words.length || words.some((item) => !Number.isFinite(item.Confidence))) return [];
+  return words.map((item) => item.Confidence);
+};
+
+function hasOnlyLowConfidenceWords(result, threshold = config.MIN_TRANSCRIPT_CONFIDENCE) {
+  const confidences = wordConfidences(result);
+  return confidences.length > 0 && confidences.every((confidence) => confidence < threshold);
 }
 
-function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
+function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal, onError }) {
   const source = getLanguage(sourceLanguage);
   if (!source || !source.speech) {
     throw new Error(`AWS Transcribe does not support source language ${sourceLanguage}`);
@@ -34,6 +38,7 @@ function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
   const audioStream = new PassThrough({ objectMode: true });
   const transcribeClient = new TranscribeStreamingClient({ region: config.AWS_REGION });
   let closed = false;
+  let failed = false;
   let speechStartAt = 0;
   let completion = Promise.resolve();
 
@@ -67,7 +72,14 @@ function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
             const startedAt = speechStartAt || finalAt;
             speechStartAt = 0;
             if (hasOnlyLowConfidenceWords(result)) {
-              console.log(`[agent] ${stamp()} suppressed low-confidence transcript for ${speakerIdentity}`);
+              const confidences = wordConfidences(result);
+              const minimum = Math.min(...confidences).toFixed(2);
+              const maximum = Math.max(...confidences).toFixed(2);
+              console.log(
+                `[agent] ${stamp()} suppressed low-confidence transcript for ${speakerIdentity}` +
+                  ` language=${source.speech} confidence=${minimum}-${maximum}` +
+                  ` threshold=${config.MIN_TRANSCRIPT_CONFIDENCE} textLength=${text.length}`
+              );
               continue;
             }
             Promise.resolve(onFinal({ text, finalAt, speechStartAt: startedAt })).catch((err) => {
@@ -76,7 +88,15 @@ function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
           }
         }
       })().catch((err) => {
-        if (!closed) console.error(`[agent] ${stamp()} Transcribe stream failed for ${speakerIdentity}:`, err.message);
+        if (closed) return;
+        failed = true;
+        audioStream.end();
+        console.error(`[agent] ${stamp()} Transcribe stream failed for ${speakerIdentity}:`, err.message);
+        try {
+          if (typeof onError === 'function') onError(err);
+        } catch (callbackError) {
+          console.error(`[agent] ${stamp()} Transcribe error handler failed for ${speakerIdentity}:`, callbackError.message);
+        }
       });
 
       return true;
@@ -91,7 +111,7 @@ function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
     started,
 
     write(int16) {
-      if (closed) return;
+      if (closed || failed) return;
       const bytes = Buffer.from(int16.buffer, int16.byteOffset, int16.byteLength);
       audioStream.write({ AudioEvent: { AudioChunk: bytes } });
     },
@@ -102,6 +122,7 @@ function createSpeakerRecognizer({ speakerIdentity, sourceLanguage, onFinal }) {
       audioStream.end();
       await started.catch(() => {});
       await completion;
+      transcribeClient.destroy();
     },
   };
 }
@@ -140,7 +161,7 @@ async function translateText(text, sourceLanguage, targetLanguage) {
   }
 }
 
-function createStreamingVoice({ language, label, onChunk }) {
+function createStreamingVoice({ language, label, onChunk, onError }) {
   const lang = getLanguage(language);
   if (!lang || !lang.voice || !lang.voiceEngine || !lang.voiceLanguage) {
     throw new Error(`AWS Polly does not support voice language ${language}`);
@@ -149,6 +170,8 @@ function createStreamingVoice({ language, label, onChunk }) {
   let closed = false;
   let queue = Promise.resolve();
   let carry = null;
+  let activeController = null;
+  let activeAudioStream = null;
   const pollyClient = new PollyClient({ region: config.AWS_REGION });
 
   const pushBytes = (chunk) => {
@@ -164,46 +187,73 @@ function createStreamingVoice({ language, label, onChunk }) {
     const pcm = new Int16Array(bytes.length / 2);
     for (let i = 0; i < pcm.length; i += 1) pcm[i] = bytes.readInt16LE(i * 2);
     if (pcm.length) onChunk(pcm);
+    return pcm.length > 0;
   };
 
-  const speakNow = async (text) => {
+  const speakNow = async (text, { onStart, onFirstChunk } = {}) => {
     carry = null;
-    const response = await pollyClient.send(
-      new SynthesizeSpeechCommand({
-        Engine: lang.voiceEngine,
-        LanguageCode: lang.voiceLanguage,
-        OutputFormat: 'pcm',
-        SampleRate: String(SAMPLE_RATE),
-        Text: text,
-        TextType: 'text',
-        VoiceId: lang.voice,
-      })
-    );
-    if (!response.AudioStream || typeof response.AudioStream[Symbol.asyncIterator] !== 'function') {
-      throw new Error('AWS Polly returned no audio stream');
-    }
-    for await (const chunk of response.AudioStream) {
-      if (closed) break;
-      pushBytes(chunk);
-    }
-    if (carry !== null) {
-      carry = null;
-      throw new Error('AWS Polly returned an incomplete PCM sample');
+    const controller = new AbortController();
+    activeController = controller;
+    onStart?.();
+    let producedAudio = false;
+    try {
+      const response = await pollyClient.send(
+        new SynthesizeSpeechCommand({
+          Engine: lang.voiceEngine,
+          LanguageCode: lang.voiceLanguage,
+          OutputFormat: 'pcm',
+          SampleRate: String(SAMPLE_RATE),
+          Text: text,
+          TextType: 'text',
+          VoiceId: lang.voice,
+        }),
+        { abortSignal: controller.signal }
+      );
+      activeAudioStream = response.AudioStream;
+      if (!response.AudioStream || typeof response.AudioStream[Symbol.asyncIterator] !== 'function') {
+        throw new Error('AWS Polly returned no audio stream');
+      }
+      for await (const chunk of response.AudioStream) {
+        if (closed) break;
+        if (pushBytes(chunk) && !producedAudio) {
+          producedAudio = true;
+          onFirstChunk?.();
+        }
+      }
+      if (carry !== null) {
+        carry = null;
+        throw new Error('AWS Polly returned an incomplete PCM sample');
+      }
+      if (!closed && !producedAudio) throw new Error('AWS Polly returned no audio frames');
+    } finally {
+      if (activeController === controller) activeController = null;
+      activeAudioStream = null;
     }
   };
 
   return {
-    speak(text) {
+    speak(text, callbacks) {
       if (closed || !text) return;
       queue = queue
-        .then(() => (closed ? undefined : speakNow(text)))
-        .catch((err) => console.error(`[agent] ${stamp()} Polly synthesis failed for ${label}:`, err.message));
+        .then(() => (closed ? undefined : speakNow(text, callbacks)))
+        .catch((err) => {
+          if (closed) return;
+          console.error(`[agent] ${stamp()} Polly synthesis failed for ${label}:`, err.message);
+          try {
+            if (typeof onError === 'function') onError(err);
+          } catch (callbackError) {
+            console.error(`[agent] ${stamp()} Polly error handler failed for ${label}:`, callbackError.message);
+          }
+        });
     },
 
     async close() {
       if (closed) return;
       closed = true;
+      activeController?.abort();
+      if (activeAudioStream && typeof activeAudioStream.destroy === 'function') activeAudioStream.destroy();
       await queue;
+      pollyClient.destroy();
     },
   };
 }

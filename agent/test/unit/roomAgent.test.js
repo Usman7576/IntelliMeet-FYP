@@ -10,6 +10,7 @@ const {
   tick,
   rtc,
   FakeTranscribeStreamingClient,
+  FakePollyClient,
   FakeTranslateClient,
 } = require('./_fakes');
 const { describe, test, beforeEach, afterEach } = require('node:test');
@@ -161,6 +162,85 @@ describe('Speaker tracks', () => {
     assert.equal(agent.recognizers.size, 0);
     assert.equal(log.published.length, 0);
   });
+
+  test('TC-RA-16a a failed Transcribe stream is recreated with bounded backoff', async () => {
+    agent.transcribeRetryBaseMs = 1;
+    agent.transcribeMaxRetries = 2;
+    agent.retryRandom = () => 0;
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    const failed = log.transcribeClients[0];
+    failed.failStream(new Error('no new audio received for 15 seconds'));
+
+    await tick(20);
+    assert.equal(log.transcribeClients.length, 2);
+    assert.equal(agent.recognizers.get('alice').sourceLanguage, 'en');
+    assert.equal(failed.destroyed, true);
+
+    log.transcribeClients[1].failStream(new Error('no new audio received for 15 seconds'));
+    await tick(20);
+    assert.equal(log.transcribeClients.length, 3);
+    log.transcribeClients[2].failStream(new Error('no new audio received for 15 seconds'));
+    await tick(20);
+    assert.equal(log.transcribeClients.length, 3, 'retry attempts stop at the configured maximum');
+    assert.equal(agent.recognizers.has('alice'), false);
+  });
+
+  test('TC-RA-16b an AI preference change cancels a pending Transcribe restart', async () => {
+    agent.transcribeRetryBaseMs = 40;
+    agent.transcribeMaxRetries = 2;
+    agent.retryRandom = () => 0;
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    log.transcribeClients[0].failStream(new Error('Transcribe timeout'));
+    await tick(1);
+    presence('bob', { on: false, speak: 'fr', hear: 'fr' });
+    await settle();
+    await tick(30);
+
+    assert.equal(agent.recognizers.has('alice'), false);
+    assert.equal(log.transcribeClients.length, 1);
+  });
+
+  test('TC-RA-16c a source-language change replaces the pending retry using the new language', async () => {
+    agent.transcribeRetryBaseMs = 40;
+    agent.transcribeMaxRetries = 2;
+    agent.retryRandom = () => 0;
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    log.transcribeClients[0].failStream(new Error('Transcribe timeout'));
+    await tick(1);
+    presence('alice', { on: true, speak: 'hi', hear: 'hi' });
+    await settle();
+    await tick(30);
+
+    assert.equal(log.transcribeClients.length, 2);
+    assert.equal(log.transcribeClients[1].command.input.LanguageCode, 'hi-IN');
+    assert.equal(agent.recognizers.get('alice').sourceLanguage, 'hi');
+  });
+
+  test('keeps Transcribe alive while raw silent frames are rejected by the speech gate', async () => {
+    presence('bob', { on: true, hear: 'fr' });
+    speaker('alice');
+    await settle();
+
+    const stream = agent.streams.get('alice');
+    const transcribeAudio = log.transcribeClients[0].command.input.AudioStream;
+    const chunks = [];
+    transcribeAudio.on('data', (event) => chunks.push(event.AudioEvent.AudioChunk));
+
+    const feeder = setInterval(() => stream.push({ data: new Int16Array(160) }), 20);
+    try {
+      await tick(350);
+    } finally {
+      clearInterval(feeder);
+    }
+
+    assert.ok(chunks.length > 0, 'silence keepalive is sent even while live audio frames continue');
+  });
 });
 
 // ============================================================
@@ -177,15 +257,58 @@ describe('Starting, switching and stopping translations', () => {
     assert.deepEqual(log.published, []);
   });
 
-  test('TC-RA-18 a second listener language is added to the same recogniser', async () => {
+  test('TC-RA-18 a second listener language reuses recognition without publishing silent tracks', async () => {
     presence('bob', { on: true, hear: 'ur' });
     speaker('alice');
     await settle();
     presence('carol', { on: true, hear: 'fr' });
     await settle();
     assert.equal(log.transcribeClients.length, 1, 'one Transcribe stream per speaker');
-    assert.equal(log.transcribeClients.length, 1, 'one Transcribe stream per speaker');
-    assert.deepEqual(log.published.sort(), ['translation:alice:fr']);
+    assert.deepEqual(log.published, [], 'tracks wait until translated audio exists');
+
+    log.transcribeClients[0].emitFinal('Hello');
+    await tick(30);
+    assert.deepEqual(log.published, ['translation:alice:fr']);
+  });
+
+  test('TC-RA-18a Polly failure before first audio leaves the original track untouched', async () => {
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    FakePollyClient.failNext = true;
+    log.transcribeClients[0].emitFinal('Hello');
+    await tick(30);
+
+    assert.deepEqual(log.published, []);
+    assert.deepEqual(log.unpublished, []);
+    assert.equal(agent.pipelines.has('alice:fr'), false);
+  });
+
+  test('TC-RA-18b a Polly first-chunk timeout aborts synthesis without publishing', async () => {
+    agent.pollyFirstChunkTimeoutMs = 5;
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    FakePollyClient.hangNext = true;
+    log.transcribeClients[0].emitFinal('Hello');
+    await tick(30);
+
+    assert.deepEqual(log.published, []);
+    assert.equal(agent.pipelines.has('alice:fr'), false);
+    assert.equal(log.pollyClients[0].destroyed, true);
+  });
+
+  test('TC-RA-18c a Polly stream failure after publishing unpublishes translated audio', async () => {
+    presence('bob', { on: true, speak: 'fr', hear: 'fr' });
+    speaker('alice');
+    await settle();
+    FakePollyClient.failAfterFirstChunk = true;
+    log.transcribeClients[0].emitFinal('Hello');
+    await tick(40);
+
+    assert.deepEqual(log.published, ['translation:alice:fr']);
+    assert.deepEqual(log.unpublished, ['TR_1']);
+    assert.equal(agent.pipelines.has('alice:fr'), false);
   });
 
   test('TC-RA-19 a listener switching language closes the old track and opens the new one', async () => {
@@ -299,6 +422,7 @@ describe('Starting, switching and stopping translations', () => {
     await tick(30);
     const spoken = log.pollyClients.flatMap((client) => client.spoken).sort();
     assert.deepEqual(spoken, ['Bonjour']);
+    assert.deepEqual(log.published, ['translation:alice:fr']);
     assert.ok(log.frames.length > 0, 'audio frames were pushed to LiveKit');
     assert.ok(log.frames.every((f) => f.rate === 16000 && f.channels === 1));
     const packet = JSON.parse(log.dataPublished[0].data.toString('utf8'));

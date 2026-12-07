@@ -116,6 +116,7 @@ module.exports = {
   MINUTES_PROVIDER: (process.env.MINUTES_PROVIDER || 'gemini').toLowerCase(),
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || null,
   GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+  GEMINI_FALLBACK_MODEL: process.env.GEMINI_FALLBACK_MODEL || 'gemini-2.5-flash',
   /** Wait after a meeting ends before writing minutes, so the agent's last sentences land. */
   MINUTES_DELAY_MS: Math.max(0, parseInt(process.env.MINUTES_DELAY_MS, 10) || 15000),
 

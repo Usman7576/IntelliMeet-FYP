@@ -23,7 +23,9 @@ const { getLanguage } = require('../config/languages');
 
 /** Keep the request within free-tier limits; ~300k chars ≈ several hours of talk. */
 const MAX_TRANSCRIPT_CHARS = 300_000;
-const RETRY_DELAYS_MS = [5_000, 15_000];
+const RETRY_BASE_DELAY_MS = 1000;
+const RETRY_MAX_DELAY_MS = 30000;
+const MAX_RETRIES = 3;
 /** A PENDING claim older than this is treated as abandoned (e.g. a restart). */
 const STALE_PENDING_MS = 10 * 60 * 1000;
 const NOT_CONFIGURED_ERROR = 'Meeting minutes are not configured (set MINUTES_PROVIDER and its API key).';
@@ -70,14 +72,8 @@ const languageOf = (meeting) => meeting.transcript?.language || meeting.sourceLa
  * @returns {Promise<object|null>} the MeetingMinutes document, or null when
  *          the meeting is not transcribed
  */
-const generateForMeeting = async (meeting, { force = false, sleepFn = sleep } = {}) => {
+const generateForMeeting = async (meeting, { force = false, sleepFn = sleep, randomFn = Math.random } = {}) => {
   if (!meeting?.transcript?.enabled) return null;
-
-  try {
-    await transcriptService.saveFullTranscript(meeting);
-  } catch (err) {
-    console.error(`[Transcript] ${meeting.meetingId} finalization failed:`, err.message);
-  }
 
   const existing = await MeetingMinutes.findOne({ meeting: meeting._id });
   if (existing && !force) {
@@ -87,6 +83,24 @@ const generateForMeeting = async (meeting, { force = false, sleepFn = sleep } = 
   }
 
   const language = languageOf(meeting);
+  try {
+    await transcriptService.saveFullTranscript(meeting);
+  } catch (err) {
+    console.error(`[Transcript] ${meeting.meetingId} finalization failed:`, err.message);
+    const failed = await MeetingMinutes.findOneAndUpdate(
+      { meeting: meeting._id },
+      { $set: { meetingId: meeting.meetingId, status: 'FAILED', language, error: 'Transcript could not be saved.' } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    Object.assign(failed, {
+      status: 'FAILED',
+      segmentCount: existing?.segmentCount || 0,
+      error: String(err.message || 'Transcript could not be saved.').slice(0, 1000),
+    });
+    await failed.save();
+    return failed;
+  }
+
   const minutes = await MeetingMinutes.findOneAndUpdate(
     { meeting: meeting._id },
     { $set: { meetingId: meeting.meetingId, status: 'PENDING', language, error: null } },
@@ -121,31 +135,60 @@ const generateForMeeting = async (meeting, { force = false, sleepFn = sleep } = 
     lines,
   };
 
-  let lastError = null;
-  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
-    try {
-      const result = normalize(await provider.generate(input));
-      return finish({
-        ...result,
-        status: 'READY',
-        segmentCount: segments.length,
-        generatedBy: `${provider.name}:${provider.model ? provider.model() : ''}`.replace(/:$/, ''),
-        generatedAt: new Date(),
-        error: null,
-      });
-    } catch (err) {
-      lastError = err;
-      if (!err.retryable || attempt === RETRY_DELAYS_MS.length) break;
-      await sleepFn(RETRY_DELAYS_MS[attempt]);
+  const generateWithRetries = async (model) => {
+    let lastError = null;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+      try {
+        const options = model ? { model } : undefined;
+        const result = normalize(await provider.generate(input, options));
+        return { result, model: model || (provider.model ? provider.model() : '') };
+      } catch (err) {
+        lastError = err;
+        if (!err.retryable || attempt === MAX_RETRIES) break;
+        const baseDelay = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** attempt);
+        const jitter = 0.5 + Math.max(0, Math.min(1, Number(randomFn()) || 0));
+        await sleepFn(Math.round(baseDelay * jitter));
+      }
     }
-  }
+    throw lastError;
+  };
 
-  console.error(`[Minutes] ${meeting.meetingId} failed:`, lastError?.message);
-  return finish({
-    status: 'FAILED',
-    segmentCount: segments.length,
-    error: String(lastError?.message || 'Minutes could not be generated.').slice(0, 1000),
-  });
+  let generated;
+  try {
+    try {
+      generated = await generateWithRetries();
+    } catch (primaryError) {
+      const primaryModel = provider.model ? provider.model() : '';
+      const fallbackModel =
+        provider.name === 'gemini' &&
+        config.GEMINI_FALLBACK_MODEL &&
+        config.GEMINI_FALLBACK_MODEL !== primaryModel
+          ? config.GEMINI_FALLBACK_MODEL
+          : null;
+      if (!fallbackModel) throw primaryError;
+      console.warn(
+        `[Minutes] ${meeting.meetingId} primary model ${primaryModel} failed; trying ${fallbackModel}:`,
+        primaryError.message
+      );
+      generated = await generateWithRetries(fallbackModel);
+    }
+
+    return finish({
+      ...generated.result,
+      status: 'READY',
+      segmentCount: segments.length,
+      generatedBy: `${provider.name}:${generated.model}`.replace(/:$/, ''),
+      generatedAt: new Date(),
+      error: null,
+    });
+  } catch (err) {
+    console.error(`[Minutes] ${meeting.meetingId} failed:`, err?.message);
+    return finish({
+      status: 'FAILED',
+      segmentCount: segments.length,
+      error: String(err?.message || 'Minutes could not be generated.').slice(0, 1000),
+    });
+  }
 };
 
 /**

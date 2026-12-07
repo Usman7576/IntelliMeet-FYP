@@ -135,11 +135,12 @@ function TranscriptActions({ meeting }: { meeting: MeetingDto }) {
           variant="ghost"
           onClick={regenerate}
           isLoading={busy === "regenerate"}
-          title="Write the minutes again"
-          aria-label="Regenerate minutes"
+          title={minutes === "READY" ? "Regenerate minutes" : "Retry minutes"}
+          aria-label={minutes === "READY" ? "Regenerate minutes" : "Retry minutes"}
           className="h-10 sm:h-8 text-[#64748B]"
         >
-          <RefreshCw className="h-4 w-4" />
+          <RefreshCw className="h-4 w-4 mr-1" />
+          {minutes === "READY" ? "Regenerate minutes" : "Retry minutes"}
         </Button>
       )}
     </div>

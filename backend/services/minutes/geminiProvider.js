@@ -62,14 +62,14 @@ const providerError = (message, retryable) => Object.assign(new Error(message), 
 
 const isConfigured = () => Boolean(config.GEMINI_API_KEY);
 
-const generate = async ({ title, languageLabel, lines }, { fetchFn = fetch } = {}) => {
+const generate = async ({ title, languageLabel, lines }, { fetchFn = fetch, model = config.GEMINI_MODEL } = {}) => {
   if (!isConfigured()) throw providerError('GEMINI_API_KEY is not set.', false);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let res;
   try {
-    res = await fetchFn(`${ENDPOINT}/${encodeURIComponent(config.GEMINI_MODEL)}:generateContent`, {
+    res = await fetchFn(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.GEMINI_API_KEY },
       body: JSON.stringify({
@@ -102,8 +102,10 @@ const generate = async ({ title, languageLabel, lines }, { fetchFn = fetch } = {
   }
   if (!res.ok) {
     const detail = body?.error?.message || `HTTP ${res.status}`;
-    // 429 (free-tier rate limit) and 5xx are worth retrying; 4xx are not.
-    throw providerError(`Gemini error: ${detail}`, res.status === 429 || res.status >= 500);
+    throw providerError(
+      `Gemini error: ${detail}`,
+      res.status === 429 || res.status === 500 || res.status === 503
+    );
   }
 
   const candidate = body?.candidates?.[0];
@@ -119,4 +121,4 @@ const generate = async ({ title, languageLabel, lines }, { fetchFn = fetch } = {
   }
 };
 
-module.exports = { name: 'gemini', model: () => config.GEMINI_MODEL, isConfigured, generate };
+module.exports = { name: 'gemini', model: (override) => override || config.GEMINI_MODEL, isConfigured, generate };

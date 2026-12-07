@@ -232,12 +232,17 @@ describe('Writing the minutes', () => {
   /** In-memory MeetingMinutes document with a save() that records state. */
   const minutesDoc = (fields = {}) => ({ status: 'PENDING', ...fields, save: async function () { return this; } });
 
-  const prepare = ({ existing = null, segments = [sentence()], provider } = {}) => {
+  const prepare = ({
+    existing = null,
+    segments = [sentence()],
+    provider,
+    saveTranscript = async () => ({}),
+  } = {}) => {
     stub(MeetingMinutes, 'findOne', async () => existing);
     const doc = minutesDoc();
     stub(MeetingMinutes, 'findOneAndUpdate', async () => doc);
     stub(transcriptService, 'listSegments', async () => segments);
-    stub(transcriptService, 'saveFullTranscript', async () => ({}));
+    stub(transcriptService, 'saveFullTranscript', saveTranscript);
     stub(providers, 'current', () => provider);
     return doc;
   };
@@ -278,15 +283,68 @@ describe('Writing the minutes', () => {
 
   test('TC-TX-19 a rate-limited provider is retried, then succeeds', async () => {
     let calls = 0;
+    const delays = [];
     const generate = async () => {
       calls += 1;
       if (calls < 3) throw Object.assign(new Error('429'), { retryable: true });
       return { summary: 'ok' };
     };
     const doc = prepare({ provider: provider(generate) });
-    await minutesService.generateForMeeting(meeting(), { sleepFn: async () => {} });
+    await minutesService.generateForMeeting(meeting(), {
+      sleepFn: async (delay) => delays.push(delay),
+      randomFn: () => 0.5,
+    });
     assert.equal(calls, 3);
+    assert.deepEqual(delays, [1000, 2000]);
     assert.equal(doc.status, 'READY');
+  });
+
+  test('TC-TX-19a transcript persistence completes before Gemini is called', async () => {
+    const order = [];
+    const generate = async () => {
+      order.push('gemini');
+      return { summary: 'ok' };
+    };
+    prepare({
+      provider: provider(generate),
+      saveTranscript: async () => order.push('saved'),
+    });
+    await minutesService.generateForMeeting(meeting());
+    assert.deepEqual(order, ['saved', 'gemini']);
+  });
+
+  test('TC-TX-19b a transcript persistence failure prevents Gemini from running', async () => {
+    const generate = spy(async () => ({ summary: 'should not run' }));
+    const doc = prepare({
+      provider: provider(generate),
+      saveTranscript: async () => {
+        throw new Error('transcript database unavailable');
+      },
+    });
+    await minutesService.generateForMeeting(meeting());
+    assert.equal(doc.status, 'FAILED');
+    assert.match(doc.error, /transcript database unavailable/);
+    assert.equal(generate.calls.length, 0);
+  });
+
+  test('TC-TX-19c Gemini falls back to the configured secondary model', async () => {
+    stub(config, 'GEMINI_FALLBACK_MODEL', 'secondary-model');
+    const calls = [];
+    const geminiProvider = {
+      name: 'gemini',
+      model: () => 'primary-model',
+      isConfigured: () => true,
+      generate: async (_input, options) => {
+        calls.push(options?.model);
+        if (!options?.model) throw Object.assign(new Error('primary unavailable'), { retryable: false });
+        return { summary: 'secondary succeeded' };
+      },
+    };
+    const doc = prepare({ provider: geminiProvider });
+    await minutesService.generateForMeeting(meeting());
+    assert.deepEqual(calls, [undefined, 'secondary-model']);
+    assert.equal(doc.status, 'READY');
+    assert.equal(doc.generatedBy, 'gemini:secondary-model');
   });
 
   test('TC-TX-20 a permanent provider error is not retried and is saved as FAILED', async () => {
@@ -373,6 +431,9 @@ describe('Gemini provider', () => {
     stub(config, 'GEMINI_API_KEY', 'test-key');
     const input = { title: 'T', languageLabel: 'English', lines: [] };
     await assert.rejects(gemini.generate(input, { fetchFn: reply(429, { error: { message: 'quota' } }) }), (e) => e.retryable === true);
+    await assert.rejects(gemini.generate(input, { fetchFn: reply(500, { error: { message: 'server' } }) }), (e) => e.retryable === true);
+    await assert.rejects(gemini.generate(input, { fetchFn: reply(503, { error: { message: 'unavailable' } }) }), (e) => e.retryable === true);
+    await assert.rejects(gemini.generate(input, { fetchFn: reply(502, { error: { message: 'bad gateway' } }) }), (e) => e.retryable === false);
     await assert.rejects(gemini.generate(input, { fetchFn: reply(400, { error: { message: 'bad' } }) }), (e) => e.retryable === false);
     stub(config, 'GEMINI_API_KEY', null);
     await assert.rejects(gemini.generate(input, { fetchFn: reply(200, {}) }), /GEMINI_API_KEY/);

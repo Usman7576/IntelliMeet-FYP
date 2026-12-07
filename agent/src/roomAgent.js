@@ -75,6 +75,7 @@ const SWEEP_MS = 10_000;
 const PUMP_INTERVAL_MS = 100;
 const PUMP_IDLE_MS = 150;
 const SILENCE_100MS = new Int16Array(SAMPLE_RATE / 10);
+const POLLY_FIRST_CHUNK_TIMEOUT_MS = 10000;
 
 /** Wall-clock time, for latency measurement against the 3 s NFR. */
 const stamp = () => new Date().toISOString().slice(11, 23);
@@ -89,7 +90,14 @@ class RoomAgent {
    *        should leave: the room has had no people for EMPTY_ROOM_GRACE_MS,
    *        or the room itself was closed. The caller shuts the process down.
    */
-  constructor({ onIdle, onTranscript } = {}) {
+  constructor({
+    onIdle,
+    onTranscript,
+    transcribeRetryBaseMs = 1000,
+    transcribeMaxRetries = 3,
+    retryRandom = Math.random,
+    pollyFirstChunkTimeoutMs = POLLY_FIRST_CHUNK_TIMEOUT_MS,
+  } = {}) {
     this.room = new Room();
     this.onIdle = typeof onIdle === 'function' ? onIdle : null;
     /** Receives one record per finished sentence while transcription is on. */
@@ -102,6 +110,13 @@ class RoomAgent {
     this.idleReported = false;
     /** identity -> speaker recogniser (one per speaker) */
     this.recognizers = new Map();
+    this.recognizerRetries = new Map();
+    this.recognizerRetryAttempts = new Map();
+    this.recognizerRetryGenerations = new Map();
+    this.transcribeRetryBaseMs = transcribeRetryBaseMs;
+    this.transcribeMaxRetries = transcribeMaxRetries;
+    this.retryRandom = retryRandom;
+    this.pollyFirstChunkTimeoutMs = pollyFirstChunkTimeoutMs;
     /** identity -> serial queue of final utterances */
     this.finalQueues = new Map();
     /** `${identity}:${lang}` -> { voice, source, track, lang, audio } */
@@ -311,13 +326,14 @@ class RoomAgent {
     this.streams.set(identity, stream);
     console.log(`[agent] ${stamp()} listening to ${identity}`);
 
-    const pump = { lastFrameAt: Date.now(), timer: null };
+    const pump = { lastAudioAt: Date.now(), timer: null };
     pump.timer = setInterval(() => {
-      if (Date.now() - pump.lastFrameAt < PUMP_IDLE_MS) return;
+      if (Date.now() - pump.lastAudioAt < PUMP_IDLE_MS) return;
       const recognizer = this.recognizers.get(identity);
       if (!recognizer) return;
       try {
         recognizer.write(SILENCE_100MS);
+        pump.lastAudioAt = Date.now();
       } catch {
         /* a closing recogniser; the next tick will not find it */
       }
@@ -329,13 +345,13 @@ class RoomAgent {
     void (async () => {
       try {
         for await (const frame of stream) {
-          pump.lastFrameAt = Date.now();
           const recognizer = this.recognizers.get(identity);
           if (!recognizer) continue; // nobody wants this speaker translated yet
           const speechFrames = speechGate.process(frame.data);
           for (const speechFrame of speechFrames) {
             try {
               recognizer.write(speechFrame);
+              pump.lastAudioAt = Date.now();
             } catch (err) {
               // One bad write must never kill the whole speaker's stream.
               console.error(`[agent] ${stamp()} write for ${identity} failed:`, err.message);
@@ -363,9 +379,83 @@ class RoomAgent {
     return this.reconciling;
   }
 
+  cancelRecognizerRetry(identity) {
+    const retry = this.recognizerRetries.get(identity);
+    if (retry) clearTimeout(retry.timer);
+    this.recognizerRetries.delete(identity);
+    this.recognizerRetryAttempts.delete(identity);
+    this.recognizerRetryGenerations.set(identity, (this.recognizerRetryGenerations.get(identity) || 0) + 1);
+  }
+
+  createRecognizer(identity, sourceLanguage) {
+    let recognizer;
+    recognizer = createSpeakerRecognizer({
+      speakerIdentity: identity,
+      sourceLanguage,
+      onFinal: (event) => this.onFinal(identity, event),
+      onError: (err) => this.handleRecognizerFailure(identity, recognizer, err),
+    });
+    return recognizer;
+  }
+
+  handleRecognizerFailure(identity, recognizer, err) {
+    if (this.stopping || this.recognizers.get(identity) !== recognizer) return;
+    this.recognizers.delete(identity);
+    const attempt = (this.recognizerRetryAttempts.get(identity) || 0) + 1;
+    this.recognizerRetryAttempts.set(identity, attempt);
+    void recognizer.close().catch((closeError) =>
+      console.error(`[agent] ${stamp()} failed recogniser cleanup for ${identity}:`, closeError.message)
+    );
+
+    if (attempt > this.transcribeMaxRetries) {
+      this.recognizerRetryAttempts.delete(identity);
+      console.error(
+        `[agent] ${stamp()} exhausted Transcribe retries for ${identity} after ${attempt - 1} attempts:`,
+        err.message
+      );
+      return;
+    }
+
+    const generation = this.recognizerRetryGenerations.get(identity) || 0;
+    const backoff = this.transcribeRetryBaseMs * 2 ** (attempt - 1);
+    const delay = Math.max(1, Math.round(backoff * (0.5 + this.retryRandom())));
+    console.warn(
+      `[agent] ${stamp()} restarting Transcribe for ${identity} in ${delay}ms ` +
+        `(attempt ${attempt}/${this.transcribeMaxRetries}): ${err.message}`
+    );
+    const timer = setTimeout(async () => {
+      this.recognizerRetries.delete(identity);
+      if (
+        this.stopping ||
+        (this.recognizerRetryGenerations.get(identity) || 0) !== generation ||
+        !this.streams.has(identity) ||
+        this.recognizers.has(identity) ||
+        (!this.transcript.enabled && this.targetLanguagesFor(identity).size === 0)
+      ) {
+        return;
+      }
+
+      const sourceLanguage = this.speakLanguageOf(identity);
+      if (!isSpeechRecognitionSupported(sourceLanguage)) return;
+      const replacement = this.createRecognizer(identity, sourceLanguage);
+      this.recognizers.set(identity, replacement);
+      try {
+        await replacement.started;
+        if (this.recognizers.get(identity) === replacement) {
+          console.log(`[agent] ${stamp()} recogniser recovered for ${identity} (${sourceLanguage})`);
+        }
+      } catch (startError) {
+        this.handleRecognizerFailure(identity, replacement, startError);
+      }
+    }, delay);
+    this.recognizerRetries.set(identity, { timer, generation });
+  }
+
   /** Make recognisers and voices match what listeners currently want. */
   async reconcile(reason) {
     for (const identity of [...this.streams.keys()]) {
+      // Any preference/transcription change takes precedence over a stale retry.
+      if (this.recognizerRetries.has(identity)) this.cancelRecognizerRetry(identity);
       const speak = this.speakLanguageOf(identity);
       // `wanted` contains every listener target, including text-only languages.
       const wanted = this.targetLanguagesFor(identity);
@@ -407,11 +497,7 @@ class RoomAgent {
       // publication do not depend on one another.
       let recognizerStarting = null;
       if (!recognizer) {
-        recognizer = createSpeakerRecognizer({
-          speakerIdentity: identity,
-          sourceLanguage: speak,
-          onFinal: (event) => this.onFinal(identity, event),
-        });
+        recognizer = this.createRecognizer(identity, speak);
         // Registered now, so the audio loop starts buffering the speaker into
         // the push stream immediately — nothing said while connecting is lost.
         this.recognizers.set(identity, recognizer);
@@ -421,15 +507,14 @@ class RoomAgent {
       const voicesStarting = (async () => {
         for (const lang of wanted) {
           if (!isSpeechSynthesisSupported(lang)) continue;
-          if (!this.pipelines.has(`${identity}:${lang}`)) await this.startPipeline(identity, lang, reason);
+          if (!this.pipelines.has(`${identity}:${lang}`)) await this.startPipeline(identity, lang);
         }
       })();
 
       const [recognizerResult] = await Promise.allSettled([recognizerStarting, voicesStarting]);
       if (recognizerStarting && recognizerResult.status === 'rejected') {
         console.error(`[agent] ${stamp()} recogniser failed to start for ${identity}:`, recognizerResult.reason);
-        this.recognizers.delete(identity);
-        await recognizer.close().catch(() => {});
+        this.handleRecognizerFailure(identity, recognizer, recognizerResult.reason);
         continue;
       }
       if (recognizerStarting) {
@@ -471,7 +556,23 @@ class RoomAgent {
     for (const key of this.pipelineKeysFor(identity)) {
       const pipeline = this.pipelines.get(key);
       const translated = pipeline && translations.get(pipeline.lang);
-      if (pipeline && pipeline.voice && translated) pipeline.voice.speak(translated);
+      if (pipeline && pipeline.voice && translated) {
+        pipeline.voice.speak(translated, {
+          onStart: () => {
+            if (pipeline.published || pipeline.firstAudioTimer) return;
+            pipeline.firstAudioTimer = setTimeout(() => {
+              pipeline.firstAudioTimer = null;
+              if (this.pipelines.get(key) !== pipeline || pipeline.published) return;
+              console.error(`[agent] ${stamp()} Polly produced no first audio chunk for ${key}`);
+              void this.stopPipeline(key, 'Polly first audio timeout');
+            }, this.pollyFirstChunkTimeoutMs);
+          },
+          onFirstChunk: () => {
+            if (pipeline.firstAudioTimer) clearTimeout(pipeline.firstAudioTimer);
+            pipeline.firstAudioTimer = null;
+          },
+        });
+      }
     }
 
     const participant = this.room.remoteParticipants && this.room.remoteParticipants.get(identity);
@@ -530,7 +631,7 @@ class RoomAgent {
   }
 
   /** One (speaker x language) output: a streaming voice and its published track. */
-  async startPipeline(identity, lang, reason) {
+  async startPipeline(identity, lang) {
     const key = `${identity}:${lang}`;
     if (this.pipelines.has(key)) return;
 
@@ -543,19 +644,33 @@ class RoomAgent {
     options.source = TrackSource.SOURCE_MICROPHONE;
 
     // Reserve the slot first so a concurrent event cannot start a duplicate.
-    const pipeline = { voice: null, source, track, name, lang, audio: Promise.resolve() };
+    const pipeline = {
+      voice: null,
+      source,
+      track,
+      options,
+      name,
+      lang,
+      published: false,
+      firstAudioTimer: null,
+      audio: Promise.resolve(),
+    };
     this.pipelines.set(key, pipeline);
 
     try {
-      // Creating the voice starts its pre-connect immediately; publishing the
-      // track runs alongside it, since neither depends on the other.
+      // Prepare the voice now, but don't publish a silent track. Listeners keep
+      // hearing the speaker's original until the first translated audio arrives.
       pipeline.voice = createStreamingVoice({
         language: lang,
         label: `${identity}->${lang}`,
         onChunk: (pcm) => this.enqueueAudio(key, pcm),
+        onError: (err) => {
+          if (this.pipelines.get(key) === pipeline) {
+            console.error(`[agent] ${stamp()} stopping ${key} after Polly failure:`, err.message);
+            void this.stopPipeline(key, 'Polly synthesis failed');
+          }
+        },
       });
-      await this.room.localParticipant.publishTrack(track, options);
-      console.log(`[agent] ${stamp()} published "${name}" (${reason})`);
     } catch (err) {
       console.error(`[agent] ${stamp()} failed to start ${key}:`, err.message);
       this.pipelines.delete(key);
@@ -572,7 +687,20 @@ class RoomAgent {
     const pipeline = this.pipelines.get(key);
     if (!pipeline) return;
     pipeline.audio = pipeline.audio
-      .then(() => this.pushFrames(key, pipeline.source, pcm))
+      .then(async () => {
+        if (!this.pipelines.has(key)) return;
+        if (!pipeline.published) {
+          await this.room.localParticipant.publishTrack(pipeline.track, pipeline.options);
+          pipeline.published = true;
+          console.log(`[agent] ${stamp()} published "${pipeline.name}" (first audio)`);
+          if (!this.pipelines.has(key)) {
+            await this.room.localParticipant.unpublishTrack(pipeline.track.sid, true);
+            pipeline.published = false;
+            return;
+          }
+        }
+        await this.pushFrames(key, pipeline.source, pcm);
+      })
       .catch((err) => console.error(`[agent] ${stamp()} audio publish failed for ${key}:`, err.message));
   }
 
@@ -597,14 +725,18 @@ class RoomAgent {
   }
 
   async releasePipeline(pipeline) {
+    if (pipeline.firstAudioTimer) clearTimeout(pipeline.firstAudioTimer);
+    pipeline.firstAudioTimer = null;
     try {
       if (pipeline.voice) await pipeline.voice.close();
     } catch (err) {
       console.error(`[agent] ${stamp()} voice close failed:`, err.message);
     }
+    await pipeline.audio;
     try {
-      if (pipeline.track && pipeline.track.sid) {
+      if (pipeline.published && pipeline.track && pipeline.track.sid) {
         await this.room.localParticipant.unpublishTrack(pipeline.track.sid, true);
+        pipeline.published = false;
       }
     } catch (err) {
       console.error(`[agent] ${stamp()} unpublish failed:`, err.message);
@@ -618,6 +750,7 @@ class RoomAgent {
 
   /** Close a speaker's recogniser and every one of their language outputs. */
   async releaseSpeaker(identity, why) {
+    this.cancelRecognizerRetry(identity);
     for (const key of this.pipelineKeysFor(identity)) await this.stopPipeline(key, why);
     const recognizer = this.recognizers.get(identity);
     if (recognizer) {

@@ -15,6 +15,7 @@ const { describe, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createSpeakerRecognizer, createStreamingVoice, translateText, SAMPLE_RATE } = require('../../src/translator');
+const config = require('../../src/config');
 const {
   LANGUAGES,
   getLanguage,
@@ -25,11 +26,16 @@ const {
 } = require('../../src/languages');
 
 let unquiet;
+let originalConfidence;
 beforeEach(() => {
   reset();
   unquiet = quiet();
+  originalConfidence = config.MIN_TRANSCRIPT_CONFIDENCE;
 });
-afterEach(() => unquiet());
+afterEach(() => {
+  config.MIN_TRANSCRIPT_CONFIDENCE = originalConfidence;
+  unquiet();
+});
 
 function loadConfig(env) {
   const saved = { ...process.env };
@@ -68,6 +74,7 @@ describe('Agent configuration', () => {
       AGENT_SOURCE_LANGUAGE: undefined,
       AGENT_TARGET_LANGUAGES: undefined,
       AGENT_ROOM: undefined,
+      MIN_TRANSCRIPT_CONFIDENCE: undefined,
     });
     assert.equal(cfg.AGENT_IDENTITY, 'translator');
     assert.equal(cfg.SOURCE_LANGUAGE, 'en');
@@ -75,6 +82,7 @@ describe('Agent configuration', () => {
     assert.equal(cfg.ROOM_NAME, null);
     assert.equal(cfg.AUDIO_SAMPLE_RATE, 16000);
     assert.equal(cfg.AUDIO_CHANNELS, 1);
+    assert.equal(cfg.MIN_TRANSCRIPT_CONFIDENCE, 0.35);
   });
 
   test('TC-AG-03 static target languages are parsed into a clean lower-case list', () => {
@@ -83,6 +91,8 @@ describe('Agent configuration', () => {
       'fr',
       'zh',
     ]);
+    assert.equal(loadConfig({ MIN_TRANSCRIPT_CONFIDENCE: '0.6' }).cfg.MIN_TRANSCRIPT_CONFIDENCE, 0.6);
+    assert.equal(loadConfig({ MIN_TRANSCRIPT_CONFIDENCE: '1.1' }).exitCode, 1);
   });
 });
 
@@ -168,12 +178,21 @@ describe('AWS Transcribe Streaming recognizer', () => {
   test('TC-AG-10a suppresses only results whose available word confidences are all very low', async () => {
     const { recognizer, finals, client } = make();
     await recognizer.started;
+    config.MIN_TRANSCRIPT_CONFIDENCE = 0.4;
+    const lines = [];
+    console.log = (...args) => lines.push(args.join(' '));
     client.emitFinal('uncertain words', [0.2, 0.3]);
+    client.emitFinal('threshold boundary', [0.4]);
     client.emitFinal('mostly certain words', [0.2, 0.8]);
     client.emitFinal('confidence unavailable');
     await tick(5);
 
-    assert.deepEqual(finals.map((final) => final.text), ['mostly certain words', 'confidence unavailable']);
+    assert.deepEqual(finals.map((final) => final.text), [
+      'threshold boundary',
+      'mostly certain words',
+      'confidence unavailable',
+    ]);
+    assert.match(lines[0], /language=en-US confidence=0\.20-0\.30 threshold=0\.4 textLength=15/);
     await recognizer.close();
   });
 

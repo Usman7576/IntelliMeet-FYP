@@ -44,14 +44,22 @@ class FakeTranscriptResultStream {
     for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
   }
 
+  fail(err) {
+    this.error = err;
+    this.ended = true;
+    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
+  }
+
   async *[Symbol.asyncIterator]() {
     while (true) {
       if (this.queue.length) {
         yield this.queue.shift();
         continue;
       }
+      if (this.error) throw this.error;
       if (this.ended) return;
       const next = await new Promise((resolve) => this.waiters.push(resolve));
+      if (this.error) throw this.error;
       if (next.done) return;
       yield next.value;
     }
@@ -73,6 +81,12 @@ class FakeTranscribeStreamingClient {
     this.command = command;
     command.input.AudioStream.on('finish', () => this.events.end());
     return { TranscriptResultStream: this.events };
+  }
+  failStream(err) {
+    this.events.fail(err);
+  }
+  destroy() {
+    this.destroyed = true;
   }
   emitPartial(text) {
     this.events.push({
@@ -104,14 +118,43 @@ class FakePollyClient {
     log.pollyClients.push(this);
   }
 
-  async send(command) {
+  async send(command, { abortSignal } = {}) {
     this.spoken.push(command.input.Text);
     this.requests.push(command.input);
+    if (FakePollyClient.failNext) {
+      FakePollyClient.failNext = false;
+      throw new Error('AWS Polly refused');
+    }
+    if (FakePollyClient.hangNext) {
+      FakePollyClient.hangNext = false;
+      return new Promise((resolve, reject) => {
+        abortSignal.addEventListener(
+          'abort',
+          () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+          { once: true }
+        );
+      });
+    }
     const chunks = FakePollyClient.nextChunks || [Buffer.from([1, 0, 2, 0])];
+    if (FakePollyClient.failAfterFirstChunk) {
+      FakePollyClient.failAfterFirstChunk = false;
+      return {
+        AudioStream: (async function* () {
+          yield chunks[0];
+          throw new Error('AWS Polly stream broke');
+        })(),
+      };
+    }
     return { AudioStream: Readable.from(chunks) };
+  }
+  destroy() {
+    this.destroyed = true;
   }
 }
 FakePollyClient.nextChunks = null;
+FakePollyClient.failNext = false;
+FakePollyClient.hangNext = false;
+FakePollyClient.failAfterFirstChunk = false;
 
 class FakeTranslateClient {
   constructor(options) {
@@ -188,24 +231,45 @@ class FakeRoom {
   }
 }
 
+class FakeAudioStream {
+  constructor(track, opts) {
+    this.track = track;
+    this.opts = opts;
+    this.cancelled = false;
+    this.frames = [];
+    this.waiters = [];
+  }
+
+  push(frame) {
+    if (this.cancelled) return;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(frame);
+    else this.frames.push(frame);
+  }
+
+  async *[Symbol.asyncIterator]() {
+    while (!this.cancelled) {
+      if (this.frames.length) {
+        yield this.frames.shift();
+        continue;
+      }
+      const frame = await new Promise((resolve) => this.waiters.push(resolve));
+      if (frame) yield frame;
+    }
+  }
+
+  async cancel() {
+    this.cancelled = true;
+    for (const resolve of this.waiters.splice(0)) resolve(null);
+  }
+}
+
 const rtc = {
   Room: FakeRoom,
   RoomEvent,
   TrackKind,
   TrackSource,
-  AudioStream: class {
-    constructor(track, opts) {
-      this.track = track;
-      this.opts = opts;
-      this.cancelled = false;
-    }
-    async *[Symbol.asyncIterator]() {
-      while (!this.cancelled) await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    async cancel() {
-      this.cancelled = true;
-    }
-  },
+  AudioStream: FakeAudioStream,
   AudioSource: class {
     constructor(rate, channels) {
       this.rate = rate;
@@ -238,6 +302,9 @@ Module._load = function (request, parent, isMain) {
 const reset = () => {
   for (const key of Object.keys(log)) log[key].length = 0;
   FakePollyClient.nextChunks = null;
+  FakePollyClient.failNext = false;
+  FakePollyClient.hangNext = false;
+  FakePollyClient.failAfterFirstChunk = false;
   FakeTranscribeStreamingClient.failNextStart = false;
   FakeTranslateClient.responses = {};
 };

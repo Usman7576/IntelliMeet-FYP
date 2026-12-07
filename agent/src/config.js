@@ -38,6 +38,14 @@ if (missing.length) {
   process.exit(1);
 }
 
+const confidenceValue = process.env.MIN_TRANSCRIPT_CONFIDENCE;
+const MIN_TRANSCRIPT_CONFIDENCE =
+  confidenceValue === undefined || confidenceValue === '' ? 0.35 : Number(confidenceValue);
+if (!Number.isFinite(MIN_TRANSCRIPT_CONFIDENCE) || MIN_TRANSCRIPT_CONFIDENCE < 0 || MIN_TRANSCRIPT_CONFIDENCE > 1) {
+  console.error('\n❌  MIN_TRANSCRIPT_CONFIDENCE must be a number between 0 and 1.\n');
+  process.exit(1);
+}
+
 /**
  * OPTIONAL static languages, always produced for every speaker.
  *
@@ -66,6 +74,7 @@ module.exports = {
   AGENT_IDENTITY: process.env.AGENT_IDENTITY || 'translator',
 
   TARGET_LANGUAGES,
+  MIN_TRANSCRIPT_CONFIDENCE,
 
   /**
    * FALLBACK recognition language, used only for a speaker who has not
